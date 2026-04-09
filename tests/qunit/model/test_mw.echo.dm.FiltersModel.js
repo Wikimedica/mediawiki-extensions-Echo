@@ -3,81 +3,81 @@ QUnit.module( 'ext.echo.dm - FiltersModel' );
 QUnit.test.each( 'Constructing the model', {
 	'Empty config': {
 		config: {},
-		expected: {}
+		expected: {},
 	},
 	'Readstate: unread': {
 		config: {
-			readState: 'unread'
+			readState: 'unread',
 		},
 		expected: {
-			getReadState: 'unread'
-		}
+			getReadState: 'unread',
+		},
 	},
 	'Readstate: read': {
 		config: {
-			readState: 'read'
+			readState: 'read',
 		},
 		expected: {
-			getReadState: 'read'
-		}
-	}
-}, function ( assert, data ) {
-	var defaultValues = {
-		getReadState: 'all'
+			getReadState: 'read',
+		},
+	},
+}, ( assert, data ) => {
+	const defaultValues = {
+		getReadState: 'all',
 	};
-	var expected = $.extend( true, {}, defaultValues, data.expected );
+	const expected = $.extend( true, {}, defaultValues, data.expected );
 
-	var model = new mw.echo.dm.FiltersModel( data.config );
+	const model = new mw.echo.dm.FiltersModel( data.config );
 
-	for ( var method in expected ) {
+	for ( const method in expected ) {
 		assert.deepEqual(
 			// Run the method
 			model[ method ](),
 			// Expected value
 			expected[ method ],
 			// Message
-			method
+			method,
 		);
 	}
 } );
 
-QUnit.test( 'Changing filters', function ( assert ) {
-	var model = new mw.echo.dm.FiltersModel();
+QUnit.test( 'Changing filters', ( assert ) => {
+	const model = new mw.echo.dm.FiltersModel();
 
 	assert.strictEqual(
 		model.getReadState(),
 		'all',
-		'Initial value: all'
+		'Initial value: all',
 	);
 
 	model.setReadState( 'unread' );
 	assert.strictEqual(
 		model.getReadState(),
 		'unread',
-		'Changing state (unread)'
+		'Changing state (unread)',
 	);
 
 	model.setReadState( 'read' );
 	assert.strictEqual(
 		model.getReadState(),
 		'read',
-		'Changing state (read)'
+		'Changing state (read)',
 	);
 
 	model.setReadState( 'foo' );
 	assert.strictEqual(
 		model.getReadState(),
 		'read',
-		'Ignoring invalid state (foo)'
+		'Ignoring invalid state (foo)',
 	);
 } );
 
-QUnit.test( '.setReadState() events', function ( assert ) {
-	var results = [];
-	var model = new mw.echo.dm.FiltersModel();
+QUnit.test( '.setReadState() events', ( assert ) => {
+	const results = [];
+	const model = new mw.echo.dm.FiltersModel();
 
 	// Listen to update event
-	model.on( 'update', function () {
+	model.on( 'update', () => {
 		results.push( model.getReadState() );
 	} );
 
@@ -95,6 +95,6 @@ QUnit.test( '.setReadState() events', function ( assert ) {
 		// Expected:
 		[ 'read', 'unread', 'all', 'unread' ],
 		// Message
-		'Update events emitted'
+		'Update events emitted',
 	);
 } );

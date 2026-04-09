@@ -1,7 +1,19 @@
 {
 	"root": true,
 	"extends": [
-		"wikimedia/server",
-		"wikimedia/jsduck"
+		"wikimedia/server"
+	],
+	"overrides": [
+		{
+			"files": [
+				"**/*.js"
+			],
+			"rules": {
+				"comma-dangle": [
+					"error",
+					"always-multiline"
+				]
+			}
+		}
 	]
 }

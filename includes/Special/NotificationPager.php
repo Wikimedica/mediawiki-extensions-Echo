@@ -2,12 +2,12 @@
 
 namespace MediaWiki\Extension\Notifications\Special;
 
-use EchoServices;
-use Exception;
-use IContextSource;
+use LogicException;
+use MediaWiki\Context\IContextSource;
+use MediaWiki\Extension\Notifications\DbFactory;
 use MediaWiki\Extension\Notifications\Model\Notification;
-use MWEchoDbFactory;
-use ReverseChronologicalPager;
+use MediaWiki\Extension\Notifications\Services;
+use MediaWiki\Pager\ReverseChronologicalPager;
 
 /**
  * This pager is used by Special:Notifications (NO-JS).
@@ -15,24 +15,24 @@ use ReverseChronologicalPager;
  * It paginates on notification_event for a specific user, only for the enabled event types.
  */
 class NotificationPager extends ReverseChronologicalPager {
-	/**
-	 * @param IContextSource $context
-	 */
+
 	public function __construct( IContextSource $context ) {
-		$dbFactory = MWEchoDbFactory::newFromDefault();
+		$dbFactory = DbFactory::newFromDefault();
 		$this->mDb = $dbFactory->getEchoDb( DB_REPLICA );
 
 		parent::__construct( $context );
 	}
 
+	/** @inheritDoc */
 	public function formatRow( $row ) {
 		// @phan-suppress-previous-line PhanPluginNeverReturnMethod LSP violation
-		throw new Exception( "This pager does not support row formatting. " .
+		throw new LogicException( "This pager does not support row formatting. " .
 			"Use 'getNotifications()' to get a list of Notification objects." );
 	}
 
+	/** @inheritDoc */
 	public function getQueryInfo() {
-		$attributeManager = EchoServices::getInstance()->getAttributeManager();
+		$attributeManager = Services::getInstance()->getAttributeManager();
 		$eventTypes = $attributeManager->getUserEnabledEvents( $this->getUser(), 'web' );
 
 		return [
@@ -54,6 +54,9 @@ class NotificationPager extends ReverseChronologicalPager {
 		];
 	}
 
+	/**
+	 * @return Notification[]
+	 */
 	public function getNotifications() {
 		if ( !$this->mQueryDone ) {
 			$this->doQuery();
@@ -76,6 +79,7 @@ class NotificationPager extends ReverseChronologicalPager {
 		return $notifications;
 	}
 
+	/** @inheritDoc */
 	public function getIndexField() {
 		return 'notification_event';
 	}

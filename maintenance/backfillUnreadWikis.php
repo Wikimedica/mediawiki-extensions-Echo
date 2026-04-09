@@ -1,12 +1,21 @@
 <?php
 
-use MediaWiki\MediaWikiServices;
+use MediaWiki\Extension\Notifications\AttributeManager;
+use MediaWiki\Extension\Notifications\DbFactory;
+use MediaWiki\Extension\Notifications\NotifUser;
+use MediaWiki\Extension\Notifications\UnreadWikis;
+use MediaWiki\Maintenance\Maintenance;
+use MediaWiki\User\CentralId\CentralIdLookup;
+use MediaWiki\User\User;
+use MediaWiki\WikiMap\WikiMap;
 
+// @codeCoverageIgnoreStart
 $IP = getenv( 'MW_INSTALL_PATH' );
 if ( $IP === false ) {
 	$IP = __DIR__ . '/../../..';
 }
 require_once "$IP/maintenance/Maintenance.php";
+// @codeCoverageIgnoreEnd
 
 class BackfillUnreadWikis extends Maintenance {
 	public function __construct() {
@@ -19,8 +28,8 @@ class BackfillUnreadWikis extends Maintenance {
 	}
 
 	public function execute() {
-		$dbFactory = MWEchoDbFactory::newFromDefault();
-		$lookup = MediaWikiServices::getInstance()->getCentralIdLookup();
+		$dbFactory = DbFactory::newFromDefault();
+		$lookup = $this->getServiceContainer()->getCentralIdLookup();
 
 		$rebuild = $this->hasOption( 'rebuild' );
 		if ( $rebuild ) {
@@ -34,7 +43,7 @@ class BackfillUnreadWikis extends Maintenance {
 		} else {
 			$userQuery = User::getQueryInfo();
 			$iterator = new BatchRowIterator(
-				wfGetDB( DB_REPLICA ), $userQuery['tables'], 'user_id', $this->getBatchSize()
+				$this->getReplicaDB(), $userQuery['tables'], 'user_id', $this->getBatchSize()
 			);
 			$iterator->setFetchColumns( $userQuery['fields'] );
 			$iterator->addJoinConditions( $userQuery['joins'] );
@@ -57,14 +66,14 @@ class BackfillUnreadWikis extends Maintenance {
 					$user = User::newFromRow( $row );
 				}
 
-				$notifUser = MWEchoNotifUser::newFromUser( $user );
-				$uw = EchoUnreadWikis::newFromUser( $user );
+				$notifUser = NotifUser::newFromUser( $user );
+				$uw = UnreadWikis::newFromUser( $user );
 				if ( $uw ) {
-					$alertCount = $notifUser->getNotificationCount( EchoAttributeManager::ALERT, false );
-					$alertUnread = $notifUser->getLastUnreadNotificationTime( EchoAttributeManager::ALERT, false );
+					$alertCount = $notifUser->getNotificationCount( AttributeManager::ALERT, false );
+					$alertUnread = $notifUser->getLastUnreadNotificationTime( AttributeManager::ALERT, false );
 
-					$msgCount = $notifUser->getNotificationCount( EchoAttributeManager::MESSAGE, false );
-					$msgUnread = $notifUser->getLastUnreadNotificationTime( EchoAttributeManager::MESSAGE, false );
+					$msgCount = $notifUser->getNotificationCount( AttributeManager::MESSAGE, false );
+					$msgUnread = $notifUser->getLastUnreadNotificationTime( AttributeManager::MESSAGE, false );
 
 					if ( ( $alertCount !== 0 && $alertUnread === false ) ||
 						( $msgCount !== 0 && $msgUnread === false )
@@ -87,5 +96,7 @@ class BackfillUnreadWikis extends Maintenance {
 	}
 }
 
+// @codeCoverageIgnoreStart
 $maintClass = BackfillUnreadWikis::class;
 require_once RUN_MAINTENANCE_IF_MAIN;
+// @codeCoverageIgnoreEnd

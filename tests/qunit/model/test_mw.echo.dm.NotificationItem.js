@@ -1,5 +1,5 @@
-( function () {
-	var fakeData = {
+QUnit.module( 'ext.echo.dm - NotificationItem', ( hooks ) => {
+	const fakeData = {
 		type: 'alert',
 		read: true,
 		seen: true,
@@ -7,7 +7,7 @@
 		content: {
 			header: 'Your edit on <strong>Moai</strong> was reverted.',
 			compactHeader: 'Your edit on <strong>Moai</strong> was reverted.',
-			body: 'undo'
+			body: 'undo',
 		},
 		iconType: 'revert',
 		primaryUrl: 'http://dev.wiki.local.wmftest.net:8080/w/index.php?title=Moai&oldid=prev&diff=1978&markasread=2126',
@@ -15,30 +15,28 @@
 			{
 				url: 'http://dev.wiki.local.wmftest.net:8080/wiki/User:RandomUser',
 				label: 'RandomUser',
-				icon: 'userAvatar'
+				icon: 'userAvatar',
 			},
 			{
 				url: 'http://dev.wiki.local.wmftest.net:8080/wiki/Talk:Moai',
 				label: 'Moai',
 				tooltip: 'Talk:Moai',
-				icon: 'speechBubbles'
-			}
-		]
+				icon: 'speechBubbles',
+			},
+		],
 	};
-	var now = 1234567890000;
-	var nowFormatted = '2009-02-13T23:31:30Z';
+	const now = 1234567890000;
+	const nowFormatted = '2009-02-13T23:31:30Z';
 
-	QUnit.module( 'ext.echo.dm - NotificationItem', QUnit.newMwEnvironment( {
-		beforeEach: function () {
-			this.sandbox.useFakeTimers( now );
-		}
-	} ) );
+	hooks.beforeEach( function () {
+		this.sandbox.useFakeTimers( now );
+	} );
 
 	QUnit.test.each( 'Constructing items', {
 		'Empty data': {
 			params: { id: 0, config: {} },
 			methods: 'all',
-			expected: { getId: 0, getAllIds: [ 0 ] }
+			expected: { getId: 0, getAllIds: [ 0 ] },
 		},
 		'Fake data': {
 			params: { id: 999, config: fakeData },
@@ -58,19 +56,19 @@
 					{
 						url: 'http://dev.wiki.local.wmftest.net:8080/wiki/User:RandomUser',
 						label: 'RandomUser',
-						icon: 'userAvatar'
+						icon: 'userAvatar',
 					},
 					{
 						url: 'http://dev.wiki.local.wmftest.net:8080/wiki/Talk:Moai',
 						label: 'Moai',
 						tooltip: 'Talk:Moai',
-						icon: 'speechBubbles'
-					}
-				]
-			}
-		}
-	}, function ( assert, data ) {
-		var defaultValues = {
+						icon: 'speechBubbles',
+					},
+				],
+			},
+		},
+	}, ( assert, data ) => {
+		const defaultValues = {
 			getId: undefined,
 			getContentHeader: '',
 			getContentBody: '',
@@ -82,41 +80,41 @@
 			isBundled: false,
 			getTimestamp: nowFormatted,
 			getPrimaryUrl: undefined,
-			getIconURL: undefined,
+			getIconUrl: undefined,
 			getIconType: undefined,
 			getSecondaryUrls: [],
 			getModelName: 'local',
-			getAllIds: []
+			getAllIds: [],
 		};
-		var expected = $.extend( true, {}, defaultValues, data.expected );
+		const expected = $.extend( true, {}, defaultValues, data.expected );
 
-		var itemModel = new mw.echo.dm.NotificationItem(
+		const itemModel = new mw.echo.dm.NotificationItem(
 			data.params.id,
-			data.params.config
+			data.params.config,
 		);
 
-		var methods = ( data.methods === 'all' ? Object.keys( expected ) : data.methods );
-		methods.forEach( function ( method ) {
+		const methods = ( data.methods === 'all' ? Object.keys( expected ) : data.methods );
+		methods.forEach( ( method ) => {
 			assert.deepEqual(
 				// Run the method
 				itemModel[ method ](),
 				// Expected result
 				expected[ method ],
 				// Message
-				method
+				method,
 			);
 		} );
 	} );
 
-	QUnit.test( 'Emitting update event', function ( assert ) {
-		var results = [];
-		var itemModel = new mw.echo.dm.NotificationItem( 0, $.extend( true, {}, fakeData, { seen: false, read: false } ) );
+	QUnit.test( 'Emitting update event', ( assert ) => {
+		const results = [];
+		const itemModel = new mw.echo.dm.NotificationItem( 0, $.extend( true, {}, fakeData, { seen: false, read: false } ) );
 
 		// Listen to update event
-		itemModel.on( 'update', function () {
+		itemModel.on( 'update', () => {
 			results.push( [
 				itemModel.isRead(),
-				itemModel.isSeen()
+				itemModel.isSeen(),
 			] );
 		} );
 
@@ -133,8 +131,8 @@
 			results,
 			// Expected:
 			[ [ false, true ], [ true, true ], [ false, true ], [ false, false ], [ true, false ] ],
-			'Read and seen changes produced "update" events'
+			'Read and seen changes produced "update" events',
 		);
 	} );
 
-}() );
+} );

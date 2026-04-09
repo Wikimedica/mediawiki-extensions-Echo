@@ -1,3 +1,4 @@
-( function () {
-	mw.echo.dm = {};
-}() );
+/**
+ * @namespace
+ */
+mw.echo.dm = {};

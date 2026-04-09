@@ -5,14 +5,15 @@ namespace MediaWiki\Extension\Notifications\Formatters;
 use MediaWiki\Extension\Notifications\Controller\NotificationController;
 use MediaWiki\Extension\Notifications\Model\Event;
 use MediaWiki\MediaWikiServices;
-use SpecialPage;
-use Title;
+use MediaWiki\SpecialPage\SpecialPage;
+use MediaWiki\Title\Title;
 
 class EchoPageLinkedPresentationModel extends EchoEventPresentationModel {
 
 	/** @var Title|null */
 	private $pageFrom;
 
+	/** @inheritDoc */
 	public function getIconType() {
 		return 'linked';
 	}
@@ -30,17 +31,27 @@ class EchoPageLinkedPresentationModel extends EchoEventPresentationModel {
 		return (bool)$pageTo && (bool)$pageFrom;
 	}
 
+	/** @inheritDoc */
 	public function getPrimaryLink() {
 		if ( $this->isBundled() ) {
 			return false;
 		} else {
+			$params = [];
+			if ( $this->event->getExtraParam( 'revid' ) ) {
+				$params = [
+					'oldid' => 'prev',
+					'diff' => $this->event->getExtraParam( 'revid' ),
+				];
+			}
+
 			return [
-				'url' => $this->getPageFrom()->getFullURL(),
+				'url' => $this->getPageFrom()->getFullURL( $params ),
 				'label' => $this->msg( 'notification-link-text-view-page' )->text(),
 			];
 		}
 	}
 
+	/** @inheritDoc */
 	public function getSecondaryLinks() {
 		$whatLinksHereLink = [
 			'url' => SpecialPage::getTitleFor( 'Whatlinkshere', $this->event->getTitle()->getPrefixedText() )
@@ -48,25 +59,15 @@ class EchoPageLinkedPresentationModel extends EchoEventPresentationModel {
 			'label' => $this->msg( 'notification-link-text-what-links-here' )->text(),
 			'description' => '',
 			'icon' => 'linked',
-			'prioritized' => true
+			'prioritized' => true,
 		];
 
-		$revid = $this->event->getExtraParam( 'revid' );
-		$diffLink = null;
-		if ( $revid !== null ) {
-			$diffLink = [
-				'url' => $this->getPageFrom()->getFullURL( [ 'diff' => $revid, 'oldid' => 'prev' ] ),
-				'label' => $this->msg( 'notification-link-text-view-changes', $this->getViewingUserForGender() )
-					->text(),
-				'description' => '',
-				'icon' => 'changes',
-				'prioritized' => true
-			];
-		}
-
-		return [ $whatLinksHereLink, $diffLink, $this->getMuteLink() ];
+		return [ $whatLinksHereLink, $this->getMuteLink() ];
 	}
 
+	/**
+	 * @return array|null
+	 */
 	protected function getMuteLink() {
 		if ( !MediaWikiServices::getInstance()->getMainConfig()->get( 'EchoPerUserBlacklist' ) ) {
 			return null;
@@ -98,9 +99,9 @@ class EchoPageLinkedPresentationModel extends EchoEventPresentationModel {
 						->params(
 							$prefTitle->getFullURL(),
 							$this->getViewingUserForGender()
-						)
-				]
-			]
+						),
+				],
+			],
 		];
 		$data['params'][$isPageMuted ? 'unmute' : 'mute'] = $title->getPrefixedText();
 
@@ -120,6 +121,7 @@ class EchoPageLinkedPresentationModel extends EchoEventPresentationModel {
 		);
 	}
 
+	/** @inheritDoc */
 	protected function getHeaderMessageKey() {
 		if ( $this->getBundleCount( true, [ $this, 'getLinkedPageId' ] ) > 1 ) {
 			return 'notification-bundle-header-page-linked';
@@ -127,18 +129,18 @@ class EchoPageLinkedPresentationModel extends EchoEventPresentationModel {
 		return 'notification-header-page-linked';
 	}
 
+	/** @inheritDoc */
 	public function getHeaderMessage() {
 		$msg = parent::getHeaderMessage();
 		$msg->params( $this->getTruncatedTitleText( $this->event->getTitle(), true ) );
 		$msg->params( $this->getTruncatedTitleText( $this->getPageFrom(), true ) );
 		$count =
 			$this->getNotificationCountForOutput( true, [ $this, 'getLinkedPageId' ] );
-
-		// Repeat is B/C until unused parameter is removed from translations
-		$msg->numParams( $count, $count );
+		$msg->numParams( $count );
 		return $msg;
 	}
 
+	/** @inheritDoc */
 	public function getCompactHeaderMessage() {
 		$msg = $this->msg( parent::getCompactHeaderMessageKey() );
 		$msg->params( $this->getTruncatedTitleText( $this->getPageFrom(), true ) );
@@ -165,6 +167,9 @@ class EchoPageLinkedPresentationModel extends EchoEventPresentationModel {
 		return 0;
 	}
 
+	/**
+	 * @return Title
+	 */
 	private function getPageFrom() {
 		if ( !$this->pageFrom ) {
 			$this->pageFrom = Title::newFromID( $this->getLinkedPageId( $this->event ) );
@@ -172,6 +177,7 @@ class EchoPageLinkedPresentationModel extends EchoEventPresentationModel {
 		return $this->pageFrom;
 	}
 
+	/** @inheritDoc */
 	protected function getSubjectMessageKey() {
 		return 'notification-page-linked-email-subject';
 	}

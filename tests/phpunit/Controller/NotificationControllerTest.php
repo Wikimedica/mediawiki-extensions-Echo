@@ -1,8 +1,18 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test\Controller;
+
+use MapCacheLRU;
+use MediaWiki\Extension\Notifications\AttributeManager;
 use MediaWiki\Extension\Notifications\Controller\NotificationController;
 use MediaWiki\Extension\Notifications\Model\Event;
-use MediaWiki\User\UserOptionsLookup;
+use MediaWiki\Extension\Notifications\UserLocator;
+use MediaWiki\Title\Title;
+use MediaWiki\User\Options\UserOptionsLookup;
+use MediaWiki\User\User;
+use MediaWiki\Utils\MWTimestamp;
+use MediaWikiIntegrationTestCase;
+use PHPUnit\Framework\TestCase;
 use Wikimedia\TestingAccessWrapper;
 
 /**
@@ -10,20 +20,26 @@ use Wikimedia\TestingAccessWrapper;
  */
 class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 
-	public function evaluateUserLocatorsProvider() {
+	public static function evaluateUserLocatorsProvider() {
 		return [
 			[
-				'With no options no users are notified',
+				'With no options only default recipient locator is returned',
 				// expected result
-				[],
+				[ [ 987, 123 ] ],
 				// event user locator config
 				[],
+				static function ( TestCase $test, $event ) {
+					$event->expects( $test->once() )
+						->method( 'getExtraParam' )
+						->with( Event::RECIPIENTS_IDX )
+						->willReturn( [ 987, 123 ] );
+				},
 			],
 
 			[
-				'Does not error when given non-existant user-locator',
+				'Does not error when given non-existant user-locator and recipients is not set ',
 				// expected result
-				[],
+				[ [] ],
 				// event user locator config
 				[ 'not-callable' ],
 			],
@@ -31,43 +47,28 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 			[
 				'Calls selected locator and returns result',
 				// expected result
-				[ [ 123 ] ],
+				[ [ 123 ], [] ],
 				// event user locator config
 				static function () {
 					return [ 123 => 123 ];
-				}
-			],
-
-			[
-				'evaluates multiple locators',
-				// expected result
-				[ [ 123 ], [ 456 ] ],
-				// event user locator config
-				[
-					static function () {
-						return [ 123 => 123 ];
-					},
-					static function () {
-						return [ 456 => 456 ];
-					},
-				],
+				},
 			],
 
 			[
 				'Passes parameters to locateFromEventExtra in expected manner',
 				// expected result
-				[ [ 123 ] ],
+				[ [ 123 ], [ 256 ] ],
 				// event user locator config
 				[
-					[ [ EchoUserLocator::class, 'locateFromEventExtra' ], [ 'other-user' ] ],
+					[ [ UserLocator::class, 'locateFromEventExtra' ], [ 'other-user' ] ],
 				],
 				// additional setup
-				static function ( $test, $event ) {
-					$event->expects( $test->any() )
+				static function ( TestCase $test, $event ) {
+					$event->expects( $test->exactly( 2 ) )
 						->method( 'getExtraParam' )
-						->with( 'other-user' )
-						->will( $test->returnValue( 123 ) );
-				}
+						->withConsecutive( [ 'other-user' ], [ Event::RECIPIENTS_IDX ] )
+						->willReturnOnConsecutiveCalls( 123, [ 256 ] );
+				},
 			],
 		];
 	}
@@ -76,11 +77,9 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 	 * @dataProvider evaluateUserLocatorsProvider
 	 */
 	public function testEvaluateUserLocators( $message, $expect, $locatorConfigForEventType, $setup = null ) {
-		$this->setMwGlobals( [
-			'wgEchoNotifications' => [
-				'unit-test' => [
-					EchoAttributeManager::ATTR_LOCATORS => $locatorConfigForEventType
-				],
+		$this->overrideConfigValue( 'EchoNotifications', [
+			'unit-test' => [
+				AttributeManager::ATTR_LOCATORS => $locatorConfigForEventType,
 			],
 		] );
 
@@ -92,7 +91,7 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 			$setup( $this, $event );
 		}
 
-		$result = NotificationController::evaluateUserCallable( $event, EchoAttributeManager::ATTR_LOCATORS );
+		$result = NotificationController::evaluateUserCallable( $event, AttributeManager::ATTR_LOCATORS );
 		$this->assertEquals( $expect, array_map( 'array_keys', $result ), $message );
 	}
 
@@ -105,14 +104,14 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 			return [];
 		};
 
-		self::testEvaluateUserLocators(
+		$this->testEvaluateUserLocators(
 			__FUNCTION__,
-			[ [] ],
+			[ [], [] ],
 			[ [ $callback, 'first', 'second' ] ]
 		);
 	}
 
-	public function getUsersToNotifyForEventProvider() {
+	public static function getUsersToNotifyForEventProvider() {
 		return [
 			[
 				'Filters anonymous users',
@@ -148,13 +147,11 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 		$expect,
 		$users
 	) {
-		$this->setMwGlobals( [
-			'wgEchoNotifications' => [
-				'unit-test' => [
-					EchoAttributeManager::ATTR_LOCATORS => static function () use ( $users ) {
-						return $users;
-					},
-				],
+		$this->overrideConfigValue( 'EchoNotifications', [
+			'unit-test' => [
+				AttributeManager::ATTR_LOCATORS => static function () use ( $users ) {
+					return $users;
+				},
 			],
 		] );
 
@@ -194,7 +191,7 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 				[ 'web' => true ],
 				// per-category notification type availability
 				[
-					'f' => [ 'email' => true ]
+					'f' => [ 'email' => true ],
 				],
 				// event types
 				[
@@ -203,7 +200,7 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 					],
 					'bar' => [
 						'category' => 'b',
-					]
+					],
 				],
 			],
 
@@ -229,7 +226,7 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 						'category' => 'b',
 					],
 				],
-			]
+			],
 		];
 	}
 
@@ -244,11 +241,11 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 		array $notifyTypeAvailabilityByCategory,
 		array $notifications
 	) {
-		$this->setMwGlobals( [
-			'wgDefaultNotifyTypeAvailability' => $defaultNotifyTypeAvailability,
-			'wgNotifyTypeAvailabilityByCategory' => $notifyTypeAvailabilityByCategory,
-			'wgEchoNotifications' => $notifications,
-			'wgEchoNotificationCategories' => array_fill_keys(
+		$this->overrideConfigValues( [
+			'DefaultNotifyTypeAvailability' => $defaultNotifyTypeAvailability,
+			'NotifyTypeAvailabilityByCategory' => $notifyTypeAvailabilityByCategory,
+			'EchoNotifications' => $notifications,
+			'EchoNotificationCategories' => array_fill_keys(
 				array_keys( $notifyTypeAvailabilityByCategory ),
 				[ 'priority' => 4 ]
 			),
@@ -265,8 +262,13 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 			->method( 'getTitle' )
 			->willReturn( Title::newFromText( 'test-title' ) );
 		$event->expects( $this->once() )
-			->method( 'getId' )
-			->willReturn( 42 );
+			->method( 'toDbArray' )
+			->willReturn( [
+				'event_type' => 'test',
+				'event_extra' => [
+					'extra-key' => 'extra',
+				],
+			] );
 		NotificationController::enqueueEvent( $event );
 		$jobQueueGroup = $this->getServiceContainer()->getJobQueueGroup();
 		$queues = $jobQueueGroup->getQueuesWithJobs();
@@ -274,7 +276,15 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 		$this->assertEquals( 'EchoNotificationJob', $queues[0] );
 		$job = $jobQueueGroup->pop( 'EchoNotificationJob' );
 		$this->assertEquals( 'Test-title', $job->params[ 'title' ] );
-		$this->assertEquals( 42, $job->params[ 'eventId' ] );
+		$this->assertEquals(
+			[
+				'event_type' => 'test',
+				'event_extra' => [
+					'extra-key' => 'extra',
+				],
+			],
+			$job->params[ 'eventData' ]
+		);
 	}
 
 	public function testNotSupportedDelay() {
@@ -283,13 +293,11 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 
 		$event = $this->createMock( Event::class );
 		$event->method( 'getExtraParam' )
-			->will( $this->returnValueMap(
-				[
-					[ 'delay', null, 120 ],
-					[ 'rootJobSignature', null, 'test-signature' ],
-					[ 'rootJobTimestamp', null,  wfTimestamp() ]
-				]
-			) );
+			->willReturnMap( [
+				[ 'delay', null, 120 ],
+				[ 'rootJobSignature', null, 'test-signature' ],
+				[ 'rootJobTimestamp', null, wfTimestamp() ],
+			] );
 		$event->expects( $this->once() )
 			->method( 'getTitle' )
 			->willReturn( Title::newFromText( 'test-title' ) );
@@ -306,36 +314,50 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 
 		$event = $this->createMock( Event::class );
 		$event->method( 'getExtraParam' )
-			->will( $this->returnValueMap(
-				[
-					[ 'delay', null, 10 ],
-					[ 'rootJobSignature', null, 'test-signature' ],
-					[ 'rootJobTimestamp', null,  $rootJobTimestamp ]
-				]
-			) );
+			->willReturnMap( [
+				[ 'delay', null, 10 ],
+				[ 'rootJobSignature', null, 'test-signature' ],
+				[ 'rootJobTimestamp', null, $rootJobTimestamp ],
+			] );
 		$event->expects( $this->once() )
-			->method( 'getId' )
-			->willReturn( 42 );
+			->method( 'toDbArray' )
+			->willReturn( [
+				'event_type' => 'test',
+				'event_extra' => [
+					'delay' => 10,
+					'rootJobSignature' => 'test-signature',
+					'rootJobTimestamp' => $rootJobTimestamp,
+				],
+			] );
 
 		$params = NotificationController::getEventParams( $event );
 		$expectedParams = [
-			'eventId' => 42,
+			'eventData' => [
+				'event_type' => 'test',
+				'event_extra' => [
+					'delay' => 10,
+					'rootJobSignature' => 'test-signature',
+					'rootJobTimestamp' => $rootJobTimestamp,
+				],
+			],
 			'rootJobSignature' => 'test-signature',
 			'rootJobTimestamp' => $rootJobTimestamp,
-			'jobReleaseTimestamp' => 10
+			'jobReleaseTimestamp' => 10,
 		];
 		$this->assertArrayEquals( $expectedParams, $params );
 	}
 
 	/**
-	 * @dataProvider PageLinkedTitleMutedByUserDataProvider
-	 * @param Title $title
-	 * @param User $user
-	 * @param UserOptionsLookup $userOptionsLookup
+	 * @dataProvider pageLinkedTitleMutedByUserDataProvider
+	 * @param int $mockArticleID
+	 * @param int[] $mockMutedTitlePreferences
 	 * @param bool $expected
 	 */
 	public function testIsPageLinkedTitleMutedByUser(
-		Title $title, User $user, UserOptionsLookup $userOptionsLookup, $expected ): void {
+		int $mockArticleID, array $mockMutedTitlePreferences, $expected ): void {
+		$title = $this->getMockTitle( $mockArticleID );
+		$user = $this->getMockUser();
+		$userOptionsLookup = $this->getUserOptionsLookupMock( $mockMutedTitlePreferences );
 		$wrapper = TestingAccessWrapper::newFromClass( NotificationController::class );
 		$wrapper->mutedPageLinkedTitlesCache = $this->createMock( MapCacheLRU::class );
 		$this->setService( 'UserOptionsLookup', $userOptionsLookup );
@@ -345,26 +367,23 @@ class NotificationControllerTest extends MediaWikiIntegrationTestCase {
 		);
 	}
 
-	public function PageLinkedTitleMutedByUserDataProvider(): array {
+	public static function pageLinkedTitleMutedByUserDataProvider(): array {
 		return [
 			[
-				$this->getMockTitle( 123 ),
-				$this->getMockUser(),
-				$this->getUserOptionsLookupMock( [] ),
-				false
+				123,
+				[],
+				false,
 			],
 			[
-				$this->getMockTitle( 123 ),
-				$this->getMockUser(),
-				$this->getUserOptionsLookupMock( [ 123, 456, 789 ] ),
-				true
+				123,
+				[ 123, 456, 789 ],
+				true,
 			],
 			[
-				$this->getMockTitle( 456 ),
-				$this->getMockUser(),
-				$this->getUserOptionsLookupMock( [ 489 ] ),
-				false
-			]
+				456,
+				[ 489 ],
+				false,
+			],
 
 		];
 	}

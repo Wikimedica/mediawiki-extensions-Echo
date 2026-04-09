@@ -5,18 +5,21 @@
  * @ingroup Maintenance
  */
 
-use MediaWiki\MediaWikiServices;
+use MediaWiki\Maintenance\LoggedUpdateMaintenance;
+use MediaWiki\User\User;
 
+// @codeCoverageIgnoreStart
 require_once getenv( 'MW_INSTALL_PATH' ) !== false
 	? getenv( 'MW_INSTALL_PATH' ) . '/maintenance/Maintenance.php'
 	: __DIR__ . '/../../../maintenance/Maintenance.php';
+// @codeCoverageIgnoreEnd
 
 /**
  * Maintenance script that changes the usernames to ids.
  *
  * @ingroup Maintenance
  */
-class EchoUpdatePerUserBlacklist extends LoggedUpdateMaintenance {
+class UpdatePerUserBlacklist extends LoggedUpdateMaintenance {
 
 	public function __construct() {
 		parent::__construct();
@@ -26,12 +29,13 @@ class EchoUpdatePerUserBlacklist extends LoggedUpdateMaintenance {
 		$this->requireExtension( 'Echo' );
 	}
 
+	/** @inheritDoc */
 	public function getUpdateKey() {
 		return __CLASS__;
 	}
 
+	/** @inheritDoc */
 	public function doDBUpdates() {
-		$lbFactory = MediaWikiServices::getInstance()->getDBLoadBalancerFactory();
 		$dbw = $this->getDB( DB_PRIMARY );
 		$dbr = $this->getDB( DB_REPLICA );
 		$iterator = new BatchRowIterator(
@@ -42,17 +46,17 @@ class EchoUpdatePerUserBlacklist extends LoggedUpdateMaintenance {
 		);
 		$iterator->setFetchColumns( [
 			'up_user',
-			'up_value'
+			'up_value',
 		] );
 		$iterator->addConditions( [
-			'up_property' => 'echo-notifications-blacklist'
+			'up_property' => 'echo-notifications-blacklist',
 		] );
 
 		$iterator->setCaller( __METHOD__ );
 
 		$this->output( "Updating Echo Notification Blacklist...\n" );
 
-		$centralIdLookup = MediaWikiServices::getInstance()->getCentralIdLookup();
+		$centralIdLookup = $this->getServiceContainer()->getCentralIdLookup();
 		$processed = 0;
 		foreach ( $iterator as $batch ) {
 			foreach ( $batch as $row ) {
@@ -74,19 +78,19 @@ class EchoUpdatePerUserBlacklist extends LoggedUpdateMaintenance {
 				$user = User::newFromId( $row->up_user );
 				$ids = $centralIdLookup->centralIdsFromNames( $names, $user );
 
-				$dbw->update(
-					'user_properties',
-					[
+				$dbw->newUpdateQueryBuilder()
+					->update( 'user_properties' )
+					->set( [
 						'up_value'  => implode( "\n", $ids ),
-					],
-					[
+					] )
+					->where( [
 						'up_user' => $row->up_user,
 						'up_property' => 'echo-notifications-blacklist',
-					],
-					__METHOD__
-				);
+					] )
+					->caller( __METHOD__ )
+					->execute();
 				$processed += $dbw->affectedRows();
-				$lbFactory->waitForReplication();
+				$this->waitForReplication();
 			}
 
 			$this->output( "Updated $processed Users\n" );
@@ -96,5 +100,7 @@ class EchoUpdatePerUserBlacklist extends LoggedUpdateMaintenance {
 	}
 }
 
-$maintClass = EchoUpdatePerUserBlacklist::class;
+// @codeCoverageIgnoreStart
+$maintClass = UpdatePerUserBlacklist::class;
 require_once RUN_MAINTENANCE_IF_MAIN;
+// @codeCoverageIgnoreEnd

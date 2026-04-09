@@ -2,23 +2,24 @@
 
 namespace MediaWiki\Extension\Notifications\Api;
 
-use ApiBase;
-use ApiQuery;
-use ApiQueryBase;
-use Bundler;
-use Config;
-use EchoAttributeManager;
-use EchoDataOutputFormatter;
-use EchoForeignNotifications;
-use EchoSeenTime;
-use EchoServices;
+use MediaWiki\Api\ApiBase;
+use MediaWiki\Api\ApiQuery;
+use MediaWiki\Api\ApiQueryBase;
+use MediaWiki\Config\Config;
+use MediaWiki\Extension\Notifications\AttributeManager;
+use MediaWiki\Extension\Notifications\Bundler;
 use MediaWiki\Extension\Notifications\Controller\NotificationController;
+use MediaWiki\Extension\Notifications\DataOutputFormatter;
+use MediaWiki\Extension\Notifications\ForeignNotifications;
 use MediaWiki\Extension\Notifications\Mapper\NotificationMapper;
 use MediaWiki\Extension\Notifications\Model\Notification;
-use MWEchoNotifUser;
-use Title;
-use User;
-use WikiMap;
+use MediaWiki\Extension\Notifications\NotifUser;
+use MediaWiki\Extension\Notifications\SeenTime;
+use MediaWiki\Json\JsonCodec;
+use MediaWiki\Title\Title;
+use MediaWiki\User\User;
+use MediaWiki\User\UserIdentity;
+use MediaWiki\WikiMap\WikiMap;
 use Wikimedia\ParamValidator\ParamValidator;
 use Wikimedia\ParamValidator\TypeDef\IntegerDef;
 
@@ -31,9 +32,15 @@ class ApiEchoNotifications extends ApiQueryBase {
 	protected $crossWikiSummary = false;
 
 	/** @var string[] */
-	private $allowedNotifierTypes;
+	private readonly array $allowedNotifierTypes;
 
-	public function __construct( ApiQuery $query, string $moduleName, Config $mainConfig ) {
+	public function __construct(
+		ApiQuery $query,
+		string $moduleName,
+		private readonly AttributeManager $attributeManager,
+		Config $mainConfig,
+		private readonly JsonCodec $jsonCodec,
+	) {
 		parent::__construct( $query, $moduleName, 'not' );
 		$this->allowedNotifierTypes = array_keys( $mainConfig->get( 'EchoNotifiers' ) );
 	}
@@ -42,8 +49,12 @@ class ApiEchoNotifications extends ApiQueryBase {
 		// To avoid API warning, register the parameter used to bust browser cache
 		$this->getMain()->getVal( '_' );
 
-		if ( !$this->getUser()->isRegistered() ) {
-			$this->dieWithError( 'apierror-mustbeloggedin-generic', 'login-required' );
+		if ( !$this->getAuthority()->isAllowed( 'echo-read-notifications' ) ) {
+			if ( !$this->getAuthority()->isRegistered() ) {
+				$this->dieWithError( 'apierror-mustbeloggedin-generic', 'login-required' );
+			} else {
+				$this->dieWithError( 'apierror-permissiondenied', 'echo-read-notifications' );
+			}
 		}
 
 		$params = $this->extractRequestParams();
@@ -127,10 +138,9 @@ class ApiEchoNotifications extends ApiQueryBase {
 					}
 				}
 			} else {
-				$attributeManager = EchoServices::getInstance()->getAttributeManager();
 				$result = $this->getPropList(
 					$user,
-					$attributeManager->getUserEnabledEventsBySections( $user, $params['notifiertypes'],
+					$this->attributeManager->getUserEnabledEventsBySections( $user, $params['notifiertypes'],
 						$params['sections'] ),
 					$params['filter'], $params['limit'], $params['continue'], $params['format'],
 					$titles, $params['unreadfirst'], $params['bundle']
@@ -140,7 +150,7 @@ class ApiEchoNotifications extends ApiQueryBase {
 				// we pass ALL to consider all foreign notifications
 				$section = count( $params['sections'] ) === 1
 					? reset( $params['sections'] )
-					: EchoAttributeManager::ALL;
+					: AttributeManager::ALL;
 				if ( $this->crossWikiSummary ) {
 					$foreignNotification = $this->makeForeignNotification( $user, $params['format'], $section );
 					if ( $foreignNotification ) {
@@ -188,18 +198,17 @@ class ApiEchoNotifications extends ApiQueryBase {
 		$limit,
 		$continue,
 		$format,
-		array $titles = null,
+		?array $titles = null,
 		$unreadFirst = false,
 		$bundle = false,
 		array $notifierTypes = [ 'web' ]
 	) {
-		$attributeManager = EchoServices::getInstance()->getAttributeManager();
-		$sectionEvents = $attributeManager->getUserEnabledEventsBySections( $user, $notifierTypes, [ $section ] );
+		$sectionEvents = $this->attributeManager->getUserEnabledEventsBySections( $user, $notifierTypes, [ $section ] );
 
 		if ( !$sectionEvents ) {
 			$result = [
 				'list' => [],
-				'continue' => null
+				'continue' => null,
 			];
 		} else {
 			$result = $this->getPropList(
@@ -232,13 +241,13 @@ class ApiEchoNotifications extends ApiQueryBase {
 		$limit,
 		$continue,
 		$format,
-		array $titles = null,
+		?array $titles = null,
 		$unreadFirst = false,
 		$bundle = false
 	) {
 		$result = [
 			'list' => [],
-			'continue' => null
+			'continue' => null,
 		];
 
 		$notifMapper = new NotificationMapper();
@@ -320,13 +329,16 @@ class ApiEchoNotifications extends ApiQueryBase {
 		while ( $notifs !== [] ) {
 			/** @var Notification $notif */
 			$notif = array_shift( $notifs );
-			$output = EchoDataOutputFormatter::formatOutput( $notif, $format, $user, $this->getLanguage() );
+			$output = DataOutputFormatter::formatOutput( $notif, $format, $user, $this->getLanguage() );
 			if ( $output !== false ) {
 				$result['list'][] = $output;
-			} elseif ( $bundler && $notif->getBundledNotifications() ) {
-				// when the bundle_base gets filtered out, bundled notifications
-				// have to be re-bundled and formatted
-				$notifs = array_merge( $bundler->bundle( $notif->getBundledNotifications() ), $notifs );
+			} elseif ( $bundler ) {
+				$bundledNotifications = $notif->getBundledNotifications();
+				if ( $bundledNotifications ) {
+					// when the bundle_base gets filtered out, bundled notifications
+					// have to be re-bundled and formatted
+					$notifs = array_merge( $bundler->bundle( $bundledNotifications ), $notifs );
+				}
 			}
 		}
 
@@ -343,14 +355,14 @@ class ApiEchoNotifications extends ApiQueryBase {
 
 	/**
 	 * Internal helper method for getting property 'count' data
-	 * @param User $user
+	 * @param UserIdentity $user
 	 * @param string[] $sections
 	 * @param bool $groupBySection
 	 * @return array
 	 */
-	protected function getPropCount( User $user, array $sections, $groupBySection ) {
+	protected function getPropCount( UserIdentity $user, array $sections, $groupBySection ) {
 		$result = [];
-		$notifUser = MWEchoNotifUser::newFromUser( $user );
+		$notifUser = NotifUser::newFromUser( $user );
 		$global = $this->crossWikiSummary ? 'preference' : false;
 
 		$totalRawCount = 0;
@@ -370,14 +382,14 @@ class ApiEchoNotifications extends ApiQueryBase {
 
 	/**
 	 * Internal helper method for getting property 'seenTime' data
-	 * @param User $user
+	 * @param UserIdentity $user
 	 * @param string[] $sections
 	 * @param bool $groupBySection
 	 * @return array
 	 */
-	protected function getPropSeenTime( User $user, array $sections, $groupBySection ) {
+	protected function getPropSeenTime( UserIdentity $user, array $sections, $groupBySection ) {
 		$result = [];
-		$seenTimeHelper = EchoSeenTime::newFromUser( $user );
+		$seenTimeHelper = SeenTime::newFromUser( $user );
 
 		if ( $groupBySection ) {
 			foreach ( $sections as $section ) {
@@ -403,7 +415,7 @@ class ApiEchoNotifications extends ApiQueryBase {
 	protected function makeForeignNotification(
 		User $user,
 		$format,
-		$section = EchoAttributeManager::ALL
+		$section = AttributeManager::ALL
 	) {
 		$wikis = $this->getForeignNotifications()->getWikis( $section );
 		$count = $this->getForeignNotifications()->getCount( $section );
@@ -418,22 +430,21 @@ class ApiEchoNotifications extends ApiQueryBase {
 		}
 
 		// Sort wikis by timestamp, in descending order (newest first)
-		usort( $wikis, static function ( $a, $b ) use ( $section, $timestampsByWiki ) {
-			return (int)$timestampsByWiki[$b]->getTimestamp( TS_UNIX )
-				- (int)$timestampsByWiki[$a]->getTimestamp( TS_UNIX );
+		usort( $wikis, static function ( $a, $b ) use ( $timestampsByWiki ) {
+			return ( $timestampsByWiki[$b] ? $timestampsByWiki[$b]->getTimestamp( TS_UNIX ) : -1 )
+				<=> ( $timestampsByWiki[$a] ? $timestampsByWiki[$a]->getTimestamp( TS_UNIX ) : -1 );
 		} );
 
 		$row = (object)[
 			'event_id' => -1,
 			'event_type' => 'foreign',
-			'event_variant' => null,
 			'event_agent_id' => $user->getId(),
 			'event_agent_ip' => null,
 			'event_page_id' => null,
-			'event_extra' => serialize( [
+			'event_extra' => $this->jsonCodec->serialize( [
 				'section' => $section ?: 'all',
 				'wikis' => $wikis,
-				'count' => $count
+				'count' => $count,
 			] ),
 			'event_deleted' => 0,
 
@@ -445,20 +456,20 @@ class ApiEchoNotifications extends ApiQueryBase {
 
 		// Format output like any other notification
 		$notif = Notification::newFromRow( $row );
-		$output = EchoDataOutputFormatter::formatOutput( $notif, $format, $user, $this->getLanguage() );
+		$output = DataOutputFormatter::formatOutput( $notif, $format, $user, $this->getLanguage() );
 
 		// Add cross-wiki-specific data
 		$output['section'] = $section ?: 'all';
 		$output['count'] = $count;
-		$output['sources'] = EchoForeignNotifications::getApiEndpoints( $wikis );
+		$output['sources'] = ForeignNotifications::getApiEndpoints( $wikis );
 		// Add timestamp information
 		foreach ( $output['sources'] as $wiki => &$data ) {
-			$data['ts'] = $timestampsByWiki[$wiki]->getTimestamp( TS_ISO_8601 );
+			$data['ts'] = $timestampsByWiki[$wiki] ? $timestampsByWiki[$wiki]->getTimestamp( TS_ISO_8601 ) : null;
 		}
 		return $output;
 	}
 
-	protected function getForeignQueryParams() {
+	protected function getForeignQueryParams(): array {
 		$params = $this->getRequest()->getValues();
 
 		// don't request cross-wiki notification summaries
@@ -501,11 +512,11 @@ class ApiEchoNotifications extends ApiQueryBase {
 	protected function mergeList( array $primary, array $results, $groupBySection ) {
 		// sort all notifications by timestamp: most recent first
 		$sort = static function ( $a, $b ) {
-			return $a['timestamp']['utcunix'] - $b['timestamp']['utcunix'];
+			return $a['timestamp']['utcunix'] <=> $b['timestamp']['utcunix'];
 		};
 
 		if ( $groupBySection ) {
-			foreach ( EchoAttributeManager::$sections as $section ) {
+			foreach ( AttributeManager::$sections as $section ) {
 				if ( !isset( $primary[$section]['list'] ) ) {
 					$primary[$section]['list'] = [];
 				}
@@ -535,7 +546,7 @@ class ApiEchoNotifications extends ApiQueryBase {
 	 */
 	protected function mergeCount( array $primary, array $results, $groupBySection ) {
 		if ( $groupBySection ) {
-			foreach ( EchoAttributeManager::$sections as $section ) {
+			foreach ( AttributeManager::$sections as $section ) {
 				if ( !isset( $primary[$section]['rawcount'] ) ) {
 					$primary[$section]['rawcount'] = 0;
 				}
@@ -559,8 +570,9 @@ class ApiEchoNotifications extends ApiQueryBase {
 		return $primary;
 	}
 
+	/** @inheritDoc */
 	public function getAllowedParams() {
-		$sections = EchoAttributeManager::$sections;
+		$sections = AttributeManager::$sections;
 
 		$params = $this->getCrossWikiParams() + [
 			'filter' => [
@@ -649,10 +661,7 @@ class ApiEchoNotifications extends ApiQueryBase {
 		return $params;
 	}
 
-	/**
-	 * @see ApiBase::getExamplesMessages()
-	 * @return array
-	 */
+	/** @inheritDoc */
 	protected function getExamplesMessages() {
 		return [
 			'action=query&meta=notifications'
@@ -664,6 +673,7 @@ class ApiEchoNotifications extends ApiQueryBase {
 		];
 	}
 
+	/** @inheritDoc */
 	public function getHelpUrls() {
 		return 'https://www.mediawiki.org/wiki/Special:MyLanguage/Echo_(Notifications)/API';
 	}

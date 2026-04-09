@@ -1,5 +1,9 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test;
+
+use MediaWikiIntegrationTestCase;
+
 class NotificationStructureTest extends MediaWikiIntegrationTestCase {
 	/**
 	 * @coversNothing
@@ -17,17 +21,18 @@ class NotificationStructureTest extends MediaWikiIntegrationTestCase {
 
 		if ( isset( $info['user-locators'] ) ) {
 			$locators = (array)$info['user-locators'];
-			$callable = reset( $locators );
-			if ( is_array( $callable ) ) {
-				$callable = reset( $callable );
+			foreach ( $locators as $i => $callable ) {
+				if ( is_array( $callable ) ) {
+					$callable = reset( $callable );
+				}
+				self::assertTrue( is_callable( $callable ),
+					"User locator #$i " . print_r( $callable, true ) . " for {$type} must be callable"
+				);
 			}
-			self::assertTrue( is_callable( $callable ),
-				'User locator ' . print_r( $callable, true ) . " for {$type} must be callable"
-			);
 		}
 	}
 
-	public function provideNotificationTypes() {
+	public static function provideNotificationTypes() {
 		global $wgEchoNotifications;
 
 		$result = [];

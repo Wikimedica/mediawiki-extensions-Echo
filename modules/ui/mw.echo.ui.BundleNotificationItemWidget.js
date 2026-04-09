@@ -1,227 +1,200 @@
-( function () {
-	/**
-	 * Bundle notification item widget.
-	 * This widget is expandable and displays
-	 * inner notifications that constitute the bundle.
-	 *
-	 * @class
-	 * @extends mw.echo.ui.NotificationItemWidget
-	 *
-	 * @constructor
-	 * @param {mw.echo.Controller} controller Echo notifications controller
-	 * @param {mw.echo.dm.BundleNotificationItem} model Notification group model
-	 * @param {Object} [config] Configuration object
-	 * @cfg {boolean} [animateSorting=false] Animate the sorting of items
-	 */
-	mw.echo.ui.BundleNotificationItemWidget = function MwEchoUiBundleNotificationItemWidget( controller, model, config ) {
-		config = config || {};
+/**
+ * Bundle notification item widget.
+ * This widget is expandable and displays
+ * inner notifications that constitute the bundle.
+ *
+ * @class
+ * @extends mw.echo.ui.NotificationItemWidget
+ *
+ * @constructor
+ * @param {mw.echo.Controller} controller Echo notifications controller
+ * @param {mw.echo.dm.BundleNotificationItem} model Notification group model
+ * @param {Object} [config={}]
+ * @param {boolean} [config.animateSorting=false] Animate the sorting of items
+ */
+mw.echo.ui.BundleNotificationItemWidget = function MwEchoUiBundleNotificationItemWidget( controller, model, config ) {
+	config = config || {};
 
-		// Parent constructor
-		mw.echo.ui.BundleNotificationItemWidget.super.call( this, controller, model, config );
+	// Parent constructor
+	mw.echo.ui.BundleNotificationItemWidget.super.call( this, controller, model, config );
 
-		this.toggleMarkAsReadButtons( true );
+	this.toggleMarkAsReadButtons( true );
 
-		this.listWidget = new mw.echo.ui.SortedListWidget(
-			// Sorting callback
-			function ( a, b ) {
-				// Reverse sorting
-				if ( b.getTimestamp() < a.getTimestamp() ) {
-					return -1;
-				} else if ( b.getTimestamp() > a.getTimestamp() ) {
-					return 1;
-				}
-
-				// Fallback on IDs
-				return b.getId() - a.getId();
-			},
-			// Config
-			{
-				classes: [ 'mw-echo-ui-bundleNotificationItemWidget-group' ],
-				timestamp: this.getTimestamp(),
-				$overlay: this.$overlay,
-				animated: !!config.animateSorting
+	this.listWidget = new mw.echo.ui.SortedListWidget(
+		// Sorting callback
+		( ( a, b ) => {
+			// Reverse sorting
+			if ( b.getTimestamp() < a.getTimestamp() ) {
+				return -1;
+			} else if ( b.getTimestamp() > a.getTimestamp() ) {
+				return 1;
 			}
-		);
 
-		this.listWidget.$element
-			// We have to manually set the display to 'none' here because
-			// otherwise the 'slideUp' and 'slideDown' jQuery effects don't
-			// work
-			.css( 'display', 'none' );
+			// Fallback on IDs
+			return b.getId() - a.getId();
+		} ),
+		// Config
+		{
+			classes: [ 'mw-echo-ui-bundleNotificationItemWidget-group' ],
+			timestamp: this.getTimestamp(),
+			$overlay: this.$overlay,
+			animated: !!config.animateSorting,
+		},
+	);
 
-		// Initialize closed
-		this.expanded = false;
+	this.listWidget.$element
+		// We have to manually set the display to 'none' here because
+		// otherwise the 'slideUp' and 'slideDown' jQuery effects don't
+		// work
+		.css( 'display', 'none' );
 
-		// Add "expand" button
-		this.toggleExpandButton = new OO.ui.ButtonOptionWidget( {
-			icon: 'expand',
-			framed: false,
-			classes: [ 'mw-echo-ui-notificationItemWidget-content-actions-button' ]
-		} );
-		this.updateExpandButton();
-		this.actionsButtonSelectWidget.addItems( [ this.toggleExpandButton ], 0 );
-
-		// Events
-		this.toggleExpandButton.connect( this, { click: 'expand' } );
-
-		if ( !this.model.getPrimaryUrl() ) {
-			// If there's no primary link, make sure a click
-			// triggers the 'expand' action
-			this.$content.on( 'click', this.expand.bind( this ) );
+	// Prevent clicks on the list padding area from activating the primary link
+	this.listWidget.$element.on( 'click', ( e ) => {
+		if ( e.target.closest( 'a' ) === this.$element[ 0 ] ) {
+			e.preventDefault();
 		}
+	} );
 
-		// Initialization
-		this.populateFromModel();
-		this.toggleExpanded( false );
-		this.toggleRead( false );
-		this.$element
-			.addClass( 'mw-echo-ui-bundleNotificationItemWidget' )
-			.append(
-				$( '<div>' )
-					.addClass( 'mw-echo-ui-bundleNotificationItemWidget-separator' ),
-				this.listWidget.$element
-			);
+	// Initialize closed
+	this.expanded = false;
 
-		// Events
-		this.model.connect( this, { update: 'updateDataFromModel' } );
+	// Add "expand" button
+	this.toggleExpandButton = new OO.ui.ButtonOptionWidget( {
+		icon: 'expand',
+		framed: false,
+		classes: [ 'mw-echo-ui-notificationItemWidget-content-actions-button' ],
+	} );
+	this.updateExpandButton();
+	this.actionsButtonSelectWidget.addItems( [ this.toggleExpandButton ], 0 );
 
-		// Update read and seen states from the model
-		this.updateDataFromModel();
-	};
+	// Events
+	this.toggleExpandButton.connect( this, { click: 'expand' } );
 
-	/* Initialization */
+	if ( !this.model.getPrimaryUrl() ) {
+		// If there's no primary link, make sure a click
+		// triggers the 'expand' action
+		this.$content.on( 'click', this.expand.bind( this ) );
+	}
 
-	OO.inheritClass( mw.echo.ui.BundleNotificationItemWidget, mw.echo.ui.NotificationItemWidget );
-
-	/* Methods */
-
-	/**
-	 * @inheritdoc
-	 */
-	mw.echo.ui.BundleNotificationItemWidget.prototype.onPrimaryLinkClick = function () {
-		// Log notification click
-
-		mw.echo.logger.logInteraction(
-			mw.echo.Logger.static.actions.notificationClick,
-			mw.echo.Logger.static.context.popup,
-			this.getModel().getId(),
-			this.getModel().getCategory(),
-			false,
-			// Source of this notification if it is cross-wiki
-			this.bundle ? this.getModel().getSource() : ''
+	// Initialization
+	this.populateFromModel();
+	this.toggleExpanded( false );
+	this.toggleRead( false );
+	this.$element
+		.addClass( 'mw-echo-ui-bundleNotificationItemWidget' )
+		.append(
+			$( '<div>' )
+				.addClass( 'mw-echo-ui-bundleNotificationItemWidget-separator' ),
+			this.listWidget.$element,
 		);
-	};
 
-	/**
-	 * @inheritdoc
-	 */
-	mw.echo.ui.BundleNotificationItemWidget.prototype.markRead = function ( isRead ) {
-		this.controller.markEntireListModelRead( this.model.getModelName(), isRead );
-	};
+	// Events
+	this.model.connect( this, { update: 'updateDataFromModel' } );
 
-	/**
-	 * Populate the items in this widget according to the data
-	 * in the model
-	 */
-	mw.echo.ui.BundleNotificationItemWidget.prototype.populateFromModel = function () {
-		var widget = this;
-		this.getList().addItems( this.model.getList().getItems().map( function ( singleNotifModel ) {
-			return new mw.echo.ui.SingleNotificationItemWidget(
-				widget.controller,
-				singleNotifModel,
-				{
-					$overlay: widget.$overlay,
-					bundle: true
-				}
-			);
-		} ) );
-	};
+	// Update read and seen states from the model
+	this.updateDataFromModel();
+};
 
-	/**
-	 * Update item state when the item model changes.
-	 */
-	mw.echo.ui.BundleNotificationItemWidget.prototype.updateDataFromModel = function () {
-		this.toggleRead( this.model.isRead() );
-		this.toggleSeen( this.model.isSeen() );
-		this.emit( 'sortChange' );
-	};
+/* Initialization */
 
-	/**
-	 * Toggle the visibility of the notification item list and the placeholder/error widget.
-	 *
-	 * @param {boolean} showList Show the list
-	 */
-	mw.echo.ui.BundleNotificationItemWidget.prototype.toggleListDisplay = function ( showList ) {
-		this.listWidget.toggle( showList );
-	};
+OO.inheritClass( mw.echo.ui.BundleNotificationItemWidget, mw.echo.ui.NotificationItemWidget );
 
-	/**
-	 * Expand the group and fetch the list of notifications.
-	 * Only fetch the first time we expand.
-	 */
-	mw.echo.ui.BundleNotificationItemWidget.prototype.expand = function () {
-		var widget = this;
+/* Methods */
 
-		this.toggleExpanded( !this.expanded );
-		this.updateExpandButton();
+/**
+ * @inheritdoc
+ */
+mw.echo.ui.BundleNotificationItemWidget.prototype.markRead = function ( isRead ) {
+	this.controller.markEntireListModelRead( this.model.getModelName(), isRead );
+};
 
-		this.$element.toggleClass( 'mw-echo-ui-bundleNotificationItemWidget-expanded', this.expanded );
+/**
+ * Populate the items in this widget according to the data
+ * in the model
+ */
+mw.echo.ui.BundleNotificationItemWidget.prototype.populateFromModel = function () {
+	this.getList().addItems( this.model.getList().getItems().map( ( singleNotifModel ) => new mw.echo.ui.SingleNotificationItemWidget(
+		this.controller,
+		singleNotifModel,
+		{
+			$overlay: this.$overlay,
+			bundle: true,
+		},
+	) ) );
+};
 
-		if ( !this.expanded ) {
-			return;
-		}
+/**
+ * Update item state when the item model changes.
+ *
+ * @fires OO.EventEmitter#sortChange
+ */
+mw.echo.ui.BundleNotificationItemWidget.prototype.updateDataFromModel = function () {
+	this.toggleRead( this.model.isRead() );
+	this.toggleSeen( this.model.isSeen() );
+	this.emit( 'sortChange' );
+};
 
-		// Log the expand action
-		mw.echo.logger.logInteraction(
-			mw.echo.Logger.static.actions.notificationBundleExpand,
-			mw.echo.Logger.static.context.popup,
-			widget.getModel().getId(),
-			widget.getModel().getCategory()
-		);
-	};
+/**
+ * Toggle the visibility of the notification item list and the placeholder/error widget.
+ *
+ * @param {boolean} showList Show the list
+ */
+mw.echo.ui.BundleNotificationItemWidget.prototype.toggleListDisplay = function ( showList ) {
+	this.listWidget.toggle( showList );
+};
 
-	/**
-	 * Toggle the expand/collapsed state of this group widget
-	 *
-	 * @param {boolean} show Show the widget expanded
-	 */
-	mw.echo.ui.BundleNotificationItemWidget.prototype.toggleExpanded = function ( show ) {
-		this.expanded = show !== undefined ? !!show : !this.expanded;
+/**
+ * Expand the group and fetch the list of notifications.
+ * Only fetch the first time we expand.
+ */
+mw.echo.ui.BundleNotificationItemWidget.prototype.expand = function () {
+	this.toggleExpanded( !this.expanded );
+	this.updateExpandButton();
 
-		if ( show ) {
-			// FIXME: Use CSS transition
-			// eslint-disable-next-line no-jquery/no-slide
-			this.getList().$element.slideDown();
-		} else {
-			// eslint-disable-next-line no-jquery/no-slide
-			this.getList().$element.slideUp();
-		}
-	};
+	this.$element.toggleClass( 'mw-echo-ui-bundleNotificationItemWidget-expanded', this.expanded );
+};
 
-	/**
-	 * Update the expand button label
-	 */
-	mw.echo.ui.BundleNotificationItemWidget.prototype.updateExpandButton = function () {
-		this.toggleExpandButton.setLabel(
-			this.expanded ?
-				mw.msg( 'notification-link-text-collapse-all' ) :
-				mw.msg( 'notification-link-text-expand-all' )
-		);
-		this.toggleExpandButton.setIcon(
-			this.expanded ?
-				'collapse' :
-				'expand'
-		);
-		// T258706
-		this.toggleExpandButton.setActive( false );
-	};
+/**
+ * Toggle the expand/collapsed state of this group widget
+ *
+ * @param {boolean} show Show the widget expanded
+ */
+mw.echo.ui.BundleNotificationItemWidget.prototype.toggleExpanded = function ( show ) {
+	this.expanded = show !== undefined ? !!show : !this.expanded;
 
-	/**
-	 * Get the list widget contained in this item
-	 *
-	 * @return {mw.echo.ui.SortedListWidget} List widget
-	 */
-	mw.echo.ui.BundleNotificationItemWidget.prototype.getList = function () {
-		return this.listWidget;
-	};
-}() );
+	if ( show ) {
+		// FIXME: Use CSS transition
+		// eslint-disable-next-line no-jquery/no-slide
+		this.getList().$element.slideDown();
+	} else {
+		// eslint-disable-next-line no-jquery/no-slide
+		this.getList().$element.slideUp();
+	}
+};
+
+/**
+ * Update the expand button label
+ */
+mw.echo.ui.BundleNotificationItemWidget.prototype.updateExpandButton = function () {
+	this.toggleExpandButton.setLabel(
+		this.expanded ?
+			mw.msg( 'notification-link-text-collapse-all' ) :
+			mw.msg( 'notification-link-text-expand-all' ),
+	);
+	this.toggleExpandButton.setIcon(
+		this.expanded ?
+			'collapse' :
+			'expand',
+	);
+	// T258706
+	this.toggleExpandButton.setActive( false );
+};
+
+/**
+ * Get the list widget contained in this item
+ *
+ * @return {mw.echo.ui.SortedListWidget} List widget
+ */
+mw.echo.ui.BundleNotificationItemWidget.prototype.getList = function () {
+	return this.listWidget;
+};

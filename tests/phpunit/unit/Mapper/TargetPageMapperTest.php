@@ -1,25 +1,31 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test\Unit;
+
+use MediaWiki\Extension\Notifications\DbFactory;
 use MediaWiki\Extension\Notifications\Mapper\TargetPageMapper;
 use MediaWiki\Extension\Notifications\Model\TargetPage;
+use MediaWikiUnitTestCase;
+use Wikimedia\Rdbms\FakeResultWrapper;
 use Wikimedia\Rdbms\IDatabase;
+use Wikimedia\Rdbms\InsertQueryBuilder;
 
 /**
  * @covers \MediaWiki\Extension\Notifications\Mapper\TargetPageMapper
  */
 class TargetPageMapperTest extends MediaWikiUnitTestCase {
 
-	public function provideDataTestInsert() {
+	public static function provideDataTestInsert() {
 		return [
 			[
 				'successful insert with next sequence = 1',
 				[ 'insert' => true, 'insertId' => 2 ],
-				1
+				1,
 			],
 			[
 				'successful insert with insert id = 2',
 				[ 'insert' => true, 'insertId' => 2 ],
-				2
+				2,
 			],
 		];
 	}
@@ -29,7 +35,7 @@ class TargetPageMapperTest extends MediaWikiUnitTestCase {
 	 */
 	public function testInsert( $message, $dbResult, $result ) {
 		$target = $this->mockTargetPage();
-		$targetMapper = new TargetPageMapper( $this->mockMWEchoDbFactory( $dbResult ) );
+		$targetMapper = new TargetPageMapper( $this->mockDbFactory( $dbResult ) );
 		$this->assertEquals( $result, $targetMapper->insert( $target ), $message );
 	}
 
@@ -50,12 +56,12 @@ class TargetPageMapperTest extends MediaWikiUnitTestCase {
 	}
 
 	/**
-	 * Mock object of MWEchoDbFactory
+	 * Mock object of DbFactory
 	 * @param array $dbResult
-	 * @return MWEchoDbFactory
+	 * @return DbFactory
 	 */
-	protected function mockMWEchoDbFactory( $dbResult ) {
-		$dbFactory = $this->createMock( MWEchoDbFactory::class );
+	protected function mockDbFactory( $dbResult ) {
+		$dbFactory = $this->createMock( DbFactory::class );
 		$dbFactory->method( 'getEchoDb' )
 			->willReturn( $this->mockDb( $dbResult ) );
 
@@ -71,8 +77,8 @@ class TargetPageMapperTest extends MediaWikiUnitTestCase {
 		$dbResult += [
 			'insert' => '',
 			'insertId' => '',
-			'select' => '',
-			'delete' => ''
+			'select' => [],
+			'delete' => '',
 		];
 		$db = $this->createMock( IDatabase::class );
 		$db->method( 'insert' )
@@ -80,9 +86,13 @@ class TargetPageMapperTest extends MediaWikiUnitTestCase {
 		$db->method( 'insertId' )
 			->willReturn( $dbResult['insertId'] );
 		$db->method( 'select' )
-			->willReturn( $dbResult['select'] );
+			->willReturn( new FakeResultWrapper( $dbResult['select'] ) );
 		$db->method( 'delete' )
 			->willReturn( $dbResult['delete'] );
+		$db->method( 'newInsertQueryBuilder' )
+			->willReturnCallback( static function () use ( $db ) {
+				return new InsertQueryBuilder( $db );
+			} );
 
 		return $db;
 	}

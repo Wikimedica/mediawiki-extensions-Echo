@@ -2,20 +2,21 @@
 
 namespace MediaWiki\Extension\Notifications\Api;
 
-use ApiQuery;
-use ApiQueryBase;
-use ApiUsageException;
-use EchoServices;
+use MediaWiki\Api\ApiQuery;
+use MediaWiki\Api\ApiQueryBase;
+use MediaWiki\Api\ApiUsageException;
+use MediaWiki\Extension\Notifications\AttributeManager;
+use MediaWiki\Extension\Notifications\DbFactory;
+use MediaWiki\Extension\Notifications\NotifUser;
 use MediaWiki\Logger\LoggerFactory;
 use MediaWiki\Page\PageRecord;
 use MediaWiki\Page\PageStore;
-use MWEchoDbFactory;
-use MWEchoNotifUser;
-use Title;
-use TitleFactory;
-use WikiMap;
+use MediaWiki\Title\Title;
+use MediaWiki\Title\TitleFactory;
+use MediaWiki\WikiMap\WikiMap;
 use Wikimedia\ParamValidator\ParamValidator;
 use Wikimedia\ParamValidator\TypeDef\IntegerDef;
+use Wikimedia\Rdbms\SelectQueryBuilder;
 
 class ApiEchoUnreadNotificationPages extends ApiQueryBase {
 	use ApiCrossWiki;
@@ -25,26 +26,14 @@ class ApiEchoUnreadNotificationPages extends ApiQueryBase {
 	 */
 	protected $crossWikiSummary = false;
 
-	/**
-	 * @var PageStore
-	 */
-	private $pageStore;
-
-	/**
-	 * @var TitleFactory
-	 */
-	private $titleFactory;
-
-	/**
-	 * @param ApiQuery $query
-	 * @param string $moduleName
-	 * @param PageStore $pageStore
-	 * @param TitleFactory $titleFactory
-	 */
-	public function __construct( $query, $moduleName, PageStore $pageStore, TitleFactory $titleFactory ) {
+	public function __construct(
+		ApiQuery $query,
+		string $moduleName,
+		private readonly AttributeManager $attributeManager,
+		private readonly PageStore $pageStore,
+		private readonly TitleFactory $titleFactory,
+	) {
 		parent::__construct( $query, $moduleName, 'unp' );
-		$this->pageStore = $pageStore;
-		$this->titleFactory = $titleFactory;
 	}
 
 	/**
@@ -85,35 +74,29 @@ class ApiEchoUnreadNotificationPages extends ApiQueryBase {
 	 * @phan-return array{pages:array[],totalCount:int}
 	 */
 	protected function getFromLocal( $limit, $groupPages ) {
-		$attributeManager = EchoServices::getInstance()->getAttributeManager();
-		$enabledTypes = $attributeManager->getUserEnabledEvents( $this->getUser(), 'web' );
+		$enabledTypes = $this->attributeManager->getUserEnabledEvents( $this->getUser(), 'web' );
 
-		$dbr = MWEchoDbFactory::newFromDefault()->getEchoDb( DB_REPLICA );
-		// If $groupPages is true, we need to fetch all pages and apply the ORDER BY and LIMIT ourselves
-		// after grouping.
-		$extraOptions = $groupPages ? [] : [ 'ORDER BY' => 'count DESC', 'LIMIT' => $limit ];
-		$rows = $dbr->select(
-			[ 'echo_event', 'echo_notification' ],
-			[ 'event_page_id', 'count' => 'COUNT(*)' ],
-			[
+		$dbr = DbFactory::newFromDefault()->getEchoDb( DB_REPLICA );
+		$queryBuilder = $dbr->newSelectQueryBuilder()
+			->select( [ 'event_page_id', 'count' => 'COUNT(*)' ] )
+			->from( 'echo_event' )
+			->join( 'echo_notification', null, 'notification_event = event_id' )
+			->where( [
 				'notification_user' => $this->getUser()->getId(),
 				'notification_read_timestamp' => null,
 				'event_deleted' => 0,
 				'event_type' => $enabledTypes,
-			],
-			__METHOD__,
-			[
-				'GROUP BY' => 'event_page_id',
-			] + $extraOptions,
-			[ 'echo_notification' => [ 'INNER JOIN', 'notification_event = event_id' ] ]
-		);
-
-		if ( $rows === false ) {
-			return [
-				'pages' => [],
-				'totalCount' => 0,
-			];
+			] )
+			->groupBy( 'event_page_id' )
+			->caller( __METHOD__ );
+		// If $groupPages is true, we need to fetch all pages and apply the ORDER BY and LIMIT ourselves
+		// after grouping.
+		if ( !$groupPages ) {
+			$queryBuilder
+				->orderBy( 'count', SelectQueryBuilder::SORT_DESC )
+				->limit( $limit );
 		}
+		$rows = $queryBuilder->fetchResultSet();
 
 		$nullCount = 0;
 		$pageCounts = [];
@@ -198,7 +181,7 @@ class ApiEchoUnreadNotificationPages extends ApiQueryBase {
 
 		return [
 			'pages' => $result,
-			'totalCount' => MWEchoNotifUser::newFromUser( $this->getUser() )->getLocalNotificationCount(),
+			'totalCount' => NotifUser::newFromUser( $this->getUser() )->getLocalNotificationCount(),
 		];
 	}
 
@@ -262,6 +245,7 @@ class ApiEchoUnreadNotificationPages extends ApiQueryBase {
 		];
 	}
 
+	/** @inheritDoc */
 	public function getHelpUrls() {
 		return 'https://www.mediawiki.org/wiki/Special:MyLanguage/Echo_(Notifications)/API';
 	}

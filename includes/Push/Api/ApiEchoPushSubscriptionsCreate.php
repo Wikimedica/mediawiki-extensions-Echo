@@ -2,11 +2,11 @@
 
 namespace MediaWiki\Extension\Notifications\Push\Api;
 
-use ApiBase;
-use ApiMain;
-use EchoServices;
+use MediaWiki\Api\ApiBase;
+use MediaWiki\Api\ApiMain;
 use MediaWiki\Extension\Notifications\Push\SubscriptionManager;
 use MediaWiki\Extension\Notifications\Push\Utils;
+use MediaWiki\Extension\Notifications\Services;
 use Wikimedia\ParamValidator\ParamValidator;
 
 class ApiEchoPushSubscriptionsCreate extends ApiBase {
@@ -21,9 +21,6 @@ class ApiEchoPushSubscriptionsCreate extends ApiBase {
 	/** @var ApiBase */
 	private $parent;
 
-	/** @var SubscriptionManager */
-	private $subscriptionManager;
-
 	/**
 	 * Static entry point for initializing the module
 	 * @param ApiBase $parent Parent module
@@ -31,24 +28,18 @@ class ApiEchoPushSubscriptionsCreate extends ApiBase {
 	 * @return ApiEchoPushSubscriptionsCreate
 	 */
 	public static function factory( ApiBase $parent, string $name ): ApiEchoPushSubscriptionsCreate {
-		$subscriptionManger = EchoServices::getInstance()->getPushSubscriptionManager();
+		$subscriptionManger = Services::getInstance()->getPushSubscriptionManager();
 		$module = new self( $parent->getMain(), $name, $subscriptionManger );
 		$module->parent = $parent;
 		return $module;
 	}
 
-	/**
-	 * @param ApiMain $mainModule
-	 * @param string $moduleName
-	 * @param SubscriptionManager $subscriptionManager
-	 */
 	public function __construct(
 		ApiMain $mainModule,
 		string $moduleName,
-		SubscriptionManager $subscriptionManager
+		private readonly SubscriptionManager $subscriptionManager,
 	) {
 		parent::__construct( $mainModule, $moduleName );
-		$this->subscriptionManager = $subscriptionManager;
 	}
 
 	/**
@@ -75,7 +66,6 @@ class ApiEchoPushSubscriptionsCreate extends ApiBase {
 
 	/**
 	 * Get the parent module.
-	 * @return ApiBase
 	 */
 	public function getParent(): ApiBase {
 		return $this->parent;
@@ -103,7 +93,7 @@ class ApiEchoPushSubscriptionsCreate extends ApiBase {
 	protected function getExamplesMessages(): array {
 		return [
 			"action=echopushsubscriptions&command=create&provider=fcm&providertoken=ABC123" =>
-				"apihelp-echopushsubscriptions+create-example"
+				"apihelp-echopushsubscriptions+create-example",
 		];
 	}
 

@@ -3,22 +3,22 @@ QUnit.module( 'ext.echo.dm - PaginationModel' );
 QUnit.test.each( 'Constructing the model', {
 	'Empty config': {
 		config: {},
-		expected: {}
+		expected: {},
 	},
 	'Overriding defaults': {
 		config: {
 			pageNext: 'continueValNext|123',
-			itemsPerPage: 10
+			itemsPerPage: 10,
 		},
 		expected: {
 			getNextPageContinue: 'continueValNext|123',
 			hasNextPage: true,
 			getItemsPerPage: 10,
-			getCurrentPageItemCount: 10
-		}
-	}
-}, function ( assert, data ) {
-	var defaultValues = {
+			getCurrentPageItemCount: 10,
+		},
+	},
+}, ( assert, data ) => {
+	const defaultValues = {
 		getPageContinue: undefined,
 		getCurrPageIndex: 0,
 		getPrevPageContinue: '',
@@ -27,33 +27,33 @@ QUnit.test.each( 'Constructing the model', {
 		hasPrevPage: false,
 		hasNextPage: false,
 		getCurrentPageItemCount: 25,
-		getItemsPerPage: 25
+		getItemsPerPage: 25,
 	};
-	var expected = $.extend( true, {}, defaultValues, data.expected );
+	const expected = $.extend( true, {}, defaultValues, data.expected );
 
-	var model = new mw.echo.dm.PaginationModel( data.config );
+	const model = new mw.echo.dm.PaginationModel( data.config );
 
-	for ( var method in expected ) {
+	for ( const method in expected ) {
 		assert.deepEqual(
 			// Run the method
 			model[ method ](),
 			// Expected value
 			expected[ method ],
 			// Message
-			method
+			method,
 		);
 	}
 } );
 
-QUnit.test( 'Emitting update event', function ( assert ) {
-	var results = [];
-	var model = new mw.echo.dm.PaginationModel();
+QUnit.test( 'Emitting update event', ( assert ) => {
+	const results = [];
+	const model = new mw.echo.dm.PaginationModel();
 
 	// Listen to update event
-	model.on( 'update', function () {
+	model.on( 'update', () => {
 		results.push( [
 			model.getCurrPageIndex(),
-			model.hasNextPage()
+			model.hasNextPage(),
 		] );
 	} );
 
@@ -77,6 +77,6 @@ QUnit.test( 'Emitting update event', function ( assert ) {
 		// Expected:
 		[ [ 0, true ], [ 0, true ], [ 0, true ], [ 1, true ], [ 2, true ], [ 3, false ], [ 2, true ], [ 2, true ], [ 0, false ] ],
 		// Message
-		'Update events emitted'
+		'Update events emitted',
 	);
 } );

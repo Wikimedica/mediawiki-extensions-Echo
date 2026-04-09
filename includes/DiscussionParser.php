@@ -1,22 +1,44 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications;
+
+use MediaWiki\Content\TextContent;
+use MediaWiki\Context\RequestContext;
+use MediaWiki\Extension\Notifications\Hooks\HookRunner;
 use MediaWiki\Extension\Notifications\Model\Event;
+use MediaWiki\Language\Language;
 use MediaWiki\MediaWikiServices;
+use MediaWiki\Page\Article;
+use MediaWiki\Page\PageReferenceValue;
+use MediaWiki\Parser\ParserOptions;
+use MediaWiki\Parser\ParserOutput;
+use MediaWiki\Parser\ParserOutputLinkTypes;
+use MediaWiki\Parser\Sanitizer;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Revision\SlotRecord;
+use MediaWiki\Title\Title;
+use MediaWiki\User\User;
 use MediaWiki\User\UserNameUtils;
+use RuntimeException;
+use Wikimedia\Rdbms\IDBAccessObject;
 
-abstract class EchoDiscussionParser {
+abstract class DiscussionParser {
 	private const HEADER_REGEX = '^(==+)\h*([^=].*)\h*\1$';
 
 	public const DEFAULT_SNIPPET_LENGTH = 150;
 
 	/** @var string|null */
 	protected static $timestampRegex;
-	/** @var array[][] */
+
+	/**
+	 * @var array[][]
+	 * FIXME: This static cache can become stale in tests, because it's never reset. We use both rev IDs and title keys
+	 * to mitigate that, but it might still break!
+	 */
 	protected static $revisionInterpretationCache = [];
-	/** @var EchoDiffParser|null */
-	protected static $diffParser;
+
+	/** @var DiffParser|null */
+	protected static $diffParser = null;
 
 	/**
 	 * Given a RevisionRecord object, generates Event objects for
@@ -28,14 +50,16 @@ abstract class EchoDiscussionParser {
 	public static function generateEventsForRevision( RevisionRecord $revision, $isRevert ) {
 		global $wgEchoMentionsOnMultipleSectionEdits;
 		global $wgEchoMentionOnChanges;
-		$store = MediaWikiServices::getInstance()->getRevisionStore();
+		$services = MediaWikiServices::getInstance();
+		$store = $services->getRevisionStore();
+		$userFactory = $services->getUserFactory();
 
-		// use replica database if there is a previous revision
+		// use the replica database if there is a previous revision
 		if ( $store->getPreviousRevision( $revision ) ) {
 			$title = Title::newFromID( $revision->getPageId() );
-			// use primary database for new page
+			// use the primary database for new page
 		} else {
-			$title = Title::newFromID( $revision->getPageId(), Title::GAID_FOR_UPDATE );
+			$title = Title::newFromID( $revision->getPageId(), IDBAccessObject::READ_LATEST );
 		}
 
 		// not a valid title
@@ -46,10 +70,7 @@ abstract class EchoDiscussionParser {
 		$events = [];
 
 		$interpretation = self::getChangeInterpretationForRevision( $revision );
-
-		$userID = $revision->getUser()->getId();
-		$userName = $revision->getUser()->getName();
-		$user = $userID !== 0 ? User::newFromId( $userID ) : User::newFromName( $userName, false );
+		$user = $userFactory->newFromUserIdentity( $revision->getUser() );
 
 		foreach ( $interpretation as $action ) {
 			if ( $action['type'] === 'add-comment' ) {
@@ -94,10 +115,9 @@ abstract class EchoDiscussionParser {
 
 		if ( $title->getNamespace() === NS_USER_TALK ) {
 			$notifyUser = User::newFromName( $title->getText() );
-			// If the recipient is a valid non-anonymous user and hasn't turned
-			// off their notifications, generate a talk page post Echo notification.
+			// If the recipient is a valid non-anonymous user generate a talk page post notification.
 			if ( $notifyUser && $notifyUser->getId() ) {
-				$permManager = MediaWikiServices::getInstance()->getPermissionManager();
+				$permManager = $services->getPermissionManager();
 				// If this is a minor edit, only notify if the agent doesn't have talk page minor
 				// edit notification blocked
 				if ( !$revision->isMinor() || !$permManager->userHasRight( $user, 'nominornewtalk' ) ) {
@@ -122,17 +142,34 @@ abstract class EchoDiscussionParser {
 					];
 				}
 			}
+		} elseif ( $title->inNamespace( NS_USER ) ) {
+			$notifyUser = User::newFromName( $title->getText() );
+			// If the recipient is a valid non-anonymous user and hasn't turned
+			// off their notifications, generate a talk page post Echo notification.
+			if ( $notifyUser && $notifyUser->getId() ) {
+				$events[] = [
+					'type' => 'edit-user-page',
+					'title' => $title,
+					'extra' => [
+						'revid' => $revision->getId(),
+					],
+					'agent' => $user,
+				];
+			}
 		}
 
 		// Notify users mentioned in edit summary
-		global $wgEchoMaxMentionsInEditSummary;
-
-		if ( $wgEchoMaxMentionsInEditSummary > 0 && !$user->isBot() && !$isRevert ) {
-			$summaryParser = new EchoSummaryParser();
+		global $wgEchoMaxMentionsInEditSummary, $wgEchoMentionsInEditSummaryBots;
+		if (
+			$wgEchoMaxMentionsInEditSummary > 0 &&
+			( !$user->isBot() || $wgEchoMentionsInEditSummaryBots ) &&
+			!$isRevert
+		) {
+			$summaryParser = new SummaryParser();
 			$usersInSummary = $summaryParser->parse( $revision->getComment()->text );
 
 			// Don't allow pinging yourself
-			unset( $usersInSummary[$userName] );
+			unset( $usersInSummary[$user->getName()] );
 
 			$count = 0;
 			$mentionedUsers = [];
@@ -163,7 +200,8 @@ abstract class EchoDiscussionParser {
 
 		// Allow extensions to generate more events for a revision, and de-duplicate
 		// against the standard events created above.
-		Hooks::run( 'EchoGetEventsForRevision', [ &$events, $revision, $isRevert ] );
+		( new HookRunner( $services->getHookContainer() ) )
+			->onEchoGetEventsForRevision( $events, $revision, $isRevert );
 
 		// Create events
 		foreach ( $events as $event ) {
@@ -178,7 +216,7 @@ abstract class EchoDiscussionParser {
 	 * @param Title|null $title
 	 * @return string[] Array containing section title and text
 	 */
-	public static function detectSectionTitleAndText( array $interpretation, Title $title = null ) {
+	public static function detectSectionTitleAndText( array $interpretation, ?Title $title = null ) {
 		$header = $snippet = '';
 		$found = false;
 
@@ -258,10 +296,7 @@ abstract class EchoDiscussionParser {
 	) {
 		global $wgEchoMaxMentionsCount, $wgEchoMentionStatusNotifications;
 
-		$title = Title::newFromLinkTarget( $revision->getPageAsLinkTarget() );
-		if ( !$title ) {
-			return [];
-		}
+		$title = Title::newFromPageIdentity( $revision->getPage() );
 		$content = self::stripHeader( $content );
 		$content = self::stripSignature( $content, $title );
 
@@ -278,7 +313,6 @@ abstract class EchoDiscussionParser {
 		}
 
 		$events = [];
-		$stats = MediaWikiServices::getInstance()->getStatsdDataFactory();
 
 		if ( $overallMentionsCount > $wgEchoMaxMentionsCount ) {
 			if ( $wgEchoMentionStatusNotifications ) {
@@ -291,7 +325,6 @@ abstract class EchoDiscussionParser {
 					],
 					'agent' => $agent,
 				];
-				$stats->increment( 'echo.event.mention.notification.failure-too-many' );
 			}
 			return $events;
 		}
@@ -323,7 +356,6 @@ abstract class EchoDiscussionParser {
 					],
 					'agent' => $agent,
 				];
-				$stats->increment( 'echo.event.mention.notification.success' );
 			}
 
 			// TODO batch?
@@ -339,7 +371,6 @@ abstract class EchoDiscussionParser {
 					],
 					'agent' => $agent,
 				];
-				$stats->increment( 'echo.event.mention.notification.failure-user-anonymous' );
 			}
 
 			// TODO batch?
@@ -355,14 +386,13 @@ abstract class EchoDiscussionParser {
 					],
 					'agent' => $agent,
 				];
-				$stats->increment( 'echo.event.mention.notification.failure-user-unknown' );
 			}
 		}
 
 		return $events;
 	}
 
-	private static function getOverallUserMentionsCount( array $userMentions ) {
+	private static function getOverallUserMentionsCount( array $userMentions ): int {
 		return count( $userMentions, COUNT_RECURSIVE ) - count( $userMentions );
 	}
 
@@ -386,14 +416,12 @@ abstract class EchoDiscussionParser {
 		];
 
 		$count = 0;
-		$stats = MediaWikiServices::getInstance()->getStatsdDataFactory();
 		$userNameUtils = MediaWikiServices::getInstance()->getUserNameUtils();
 
 		foreach ( $userLinks as $dbk => $page_id ) {
 			// If more users are being pinged this is likely a spam/attack vector
 			// Don't send any mention notifications.
 			if ( $count > $wgEchoMaxMentionsCount ) {
-				$stats->increment( 'echo.event.mention.error.tooMany' );
 				break;
 			}
 
@@ -407,7 +435,6 @@ abstract class EchoDiscussionParser {
 			if ( $userNameUtils->isIP( $dbk ) ) {
 				$userMentions['anonymousUsers'][] = $dbk;
 				$count++;
-				$stats->increment( 'echo.event.mention.error.anonUser' );
 				continue;
 			}
 
@@ -416,19 +443,16 @@ abstract class EchoDiscussionParser {
 			if ( !$user ) {
 				$userMentions['unknownUsers'][] = str_replace( '_', ' ', $dbk );
 				$count++;
-				$stats->increment( 'echo.event.mention.error.invalidUser' );
 				continue;
 			}
 
 			// 4. the user mentions themselves
 			if ( $user->getId() === $revisionUserId ) {
-				$stats->increment( 'echo.event.mention.error.sameUser' );
 				continue;
 			}
 
 			// 5. the user is the owner of the talk page
 			if ( $title->getNamespace() === NS_USER_TALK && $title->getDBkey() === $dbk ) {
-				$stats->increment( 'echo.event.mention.error.ownPage' );
 				continue;
 			}
 
@@ -436,7 +460,6 @@ abstract class EchoDiscussionParser {
 			if ( $user->getId() === 0 ) {
 				$userMentions['unknownUsers'][] = str_replace( '_', ' ', $dbk );
 				$count++;
-				$stats->increment( 'echo.event.mention.error.unknownUser' );
 				continue;
 			}
 
@@ -454,17 +477,16 @@ abstract class EchoDiscussionParser {
 	 * Array of links in the user namespace with DBKey => ID.
 	 */
 	public static function getUserLinks( $content, Title $title ) {
-		$output = self::parseNonEditWikitext( $content, new Article( $title ) );
-		$links = $output->getLinks();
-
-		if ( !isset( $links[NS_USER] ) || !is_array( $links[NS_USER] ) ) {
-			return [];
+		$parserOutput = self::parseNonEditWikitext( $content, new Article( $title ) );
+		$links = [];
+		foreach ( $parserOutput->getLinkList( ParserOutputLinkTypes::LOCAL, NS_USER ) as
+				[ 'link' => $link, 'pageid' => $pageid ] ) {
+			$links[$link->getDBkey()] = $pageid;
 		}
-
-		return $links[NS_USER];
+		return $links;
 	}
 
-	private static function hasSubpage( $dbk ) {
+	private static function hasSubpage( string $dbk ): bool {
 		return strpos( $dbk, '/' ) !== false;
 	}
 
@@ -501,12 +523,18 @@ abstract class EchoDiscussionParser {
 	 * of the changes made in it.
 	 *
 	 * @param RevisionRecord $revision
-	 * @see EchoDiscussionParser::interpretDiff
+	 * @see DiscussionParser::interpretDiff
 	 * @return array[] See {@see interpretDiff} for details.
 	 */
 	private static function getChangeInterpretationForRevision( RevisionRecord $revision ) {
-		if ( $revision->getId() && isset( self::$revisionInterpretationCache[$revision->getId()] ) ) {
-			return self::$revisionInterpretationCache[$revision->getId()];
+		if ( $revision->getId() ) {
+			$page = $revision->getPage();
+			$cacheKey = $revision->getId() . '|' . $page->getNamespace() . '|' . $page->getDBkey();
+			if ( isset( self::$revisionInterpretationCache[$cacheKey] ) ) {
+				return self::$revisionInterpretationCache[$cacheKey];
+			}
+		} else {
+			$cacheKey = null;
 		}
 
 		$userIdentity = $revision->getUser();
@@ -529,10 +557,12 @@ abstract class EchoDiscussionParser {
 		$output = self::interpretDiff(
 			$changes,
 			$userIdentity ? $userIdentity->getName() : '',
-			Title::newFromLinkTarget( $revision->getPageAsLinkTarget() )
+			Title::newFromPageIdentity( $revision->getPage() )
 		);
 
-		self::$revisionInterpretationCache[$revision->getId()] = $output;
+		if ( $cacheKey ) {
+			self::$revisionInterpretationCache[$cacheKey] = $output;
+		}
 
 		return $output;
 	}
@@ -543,7 +573,7 @@ abstract class EchoDiscussionParser {
 	 *
 	 * @todo Expand recognisable actions.
 	 *
-	 * @param array[] $changes Output of Event::getMachineReadableDiff
+	 * @param array[] $changes Output of DiscussionParser::getMachineReadableDiff
 	 * @param string $username
 	 * @param Title|null $title
 	 * @return array[] Array of associative arrays.
@@ -571,7 +601,7 @@ abstract class EchoDiscussionParser {
 	 *    but it contains multiple signatures.
 	 * - unknown: Unrecognised change type.
 	 */
-	public static function interpretDiff( array $changes, $username, Title $title = null ) {
+	public static function interpretDiff( array $changes, $username, ?Title $title = null ) {
 		// One extra item in $changes for _info
 		$actions = [];
 		$signedSections = [];
@@ -620,7 +650,7 @@ abstract class EchoDiscussionParser {
 							$sectionSpan = self::getSectionSpan( $nextSectionStart, $changes['_info']['rhs'] );
 							$nextSectionStart = $sectionSpan[1] + 1;
 							$sectionSignedUsers = self::extractSignatures( $section['content'], $title );
-							if ( !empty( $sectionSignedUsers ) ) {
+							if ( $sectionSignedUsers ) {
 								$signedSections[] = $sectionSpan;
 								if ( !$section['header'] ) {
 									$fullSection = self::getFullSection(
@@ -683,13 +713,20 @@ abstract class EchoDiscussionParser {
 			}
 		}
 
-		if ( !empty( $signedSections ) ) {
+		if ( $signedSections ) {
 			$actions = self::convertToUnknownSignedChanges( $signedSections, $actions );
 		}
 
 		return $actions;
 	}
 
+	/**
+	 * @param string $oldContent
+	 * @param string $newContent
+	 * @param string $username
+	 * @param Title|null $title
+	 * @return bool
+	 */
 	private static function hasNewSignature( $oldContent, $newContent, $username, $title ) {
 		$oldSignedUsers = self::extractSignatures( $oldContent, $title );
 		$newSignedUsers = self::extractSignatures( $newContent, $title );
@@ -705,7 +742,7 @@ abstract class EchoDiscussionParser {
 	 * @return array[] Converted actions
 	 */
 	private static function convertToUnknownSignedChanges( array $signedSections, array $actions ) {
-		return array_map( function ( $action ) use( $signedSections ) {
+		return array_map( function ( $action ) use ( $signedSections ) {
 			if (
 				$action['type'] === 'unknown-change' &&
 				self::isInSignedSection( $action['right-pos'], $signedSections )
@@ -762,7 +799,7 @@ abstract class EchoDiscussionParser {
 	private static function getSectionSpan( $offset, array $lines ) {
 		return [
 			self::getSectionStartIndex( $offset, $lines ),
-			self::getSectionEndIndex( $offset, $lines )
+			self::getSectionEndIndex( $offset, $lines ),
 		];
 	}
 
@@ -844,7 +881,7 @@ abstract class EchoDiscussionParser {
 		if ( !preg_match_all( '/' . self::HEADER_REGEX . '/um', $text, $matches, PREG_OFFSET_CAPTURE ) ) {
 			return [ [
 				'header' => false,
-				'content' => $text
+				'content' => $text,
 			] ];
 		}
 
@@ -855,7 +892,7 @@ abstract class EchoDiscussionParser {
 		if ( $matches[0][0][1] > 1 ) {
 			$sections[] = [
 				'header' => false,
-				'content' => substr( $text, 0, $matches[0][0][1] - 1 )
+				'content' => substr( $text, 0, $matches[0][0][1] - 1 ),
 			];
 		}
 		for ( $i = 0; $i < $sectionNum; $i++ ) {
@@ -866,7 +903,7 @@ abstract class EchoDiscussionParser {
 			}
 			$sections[] = [
 				'header' => self::extractHeader( $matches[0][$i][0] ),
-				'content' => trim( $content )
+				'content' => trim( $content ),
 			];
 		}
 
@@ -880,7 +917,7 @@ abstract class EchoDiscussionParser {
 	 * @param Title|null $title
 	 * @return string
 	 */
-	private static function stripSignature( $text, Title $title = null ) {
+	private static function stripSignature( $text, ?Title $title = null ) {
 		$output = self::getUserFromLine( $text, $title );
 		if ( $output === false ) {
 			$timestampPos = self::getTimestampPosition( $text );
@@ -903,9 +940,7 @@ abstract class EchoDiscussionParser {
 	 * @return string The same text, with the section header stripped out.
 	 */
 	private static function stripHeader( $text ) {
-		$text = preg_replace( '/' . self::HEADER_REGEX . '/um', '', $text );
-
-		return $text;
+		return preg_replace( '/' . self::HEADER_REGEX . '/um', '', $text );
 	}
 
 	/**
@@ -917,7 +952,7 @@ abstract class EchoDiscussionParser {
 	 * @param Title|null $title
 	 * @return bool
 	 */
-	public static function isSignedComment( $text, $user = false, Title $title = null ) {
+	public static function isSignedComment( $text, $user = false, ?Title $title = null ) {
 		$userData = self::getUserFromLine( $text, $title );
 
 		if ( $userData === false ) {
@@ -960,7 +995,6 @@ abstract class EchoDiscussionParser {
 	 *
 	 * @param string $oldText The "left hand side" of the diff.
 	 * @param string $newText The "right hand side" of the diff.
-	 * @throws MWException
 	 * @return array[] Array of changes.
 	 * Each change consists of:
 	 * * An 'action', one of:
@@ -972,8 +1006,8 @@ abstract class EchoDiscussionParser {
 	 * * 'left_pos' and 'right_pos' (in lines) of the change.
 	 */
 	public static function getMachineReadableDiff( $oldText, $newText ) {
-		if ( !isset( self::$diffParser ) ) {
-			self::$diffParser = new EchoDiffParser;
+		if ( self::$diffParser === null ) {
+			self::$diffParser = new DiffParser;
 		}
 
 		return self::$diffParser->getChangeSet( $oldText, $newText );
@@ -987,16 +1021,12 @@ abstract class EchoDiscussionParser {
 	 * @return array<string,string> Associative array, the key is the username, the value
 	 *  is the last signature that was found.
 	 */
-	private static function extractSignatures( $text, Title $title = null ) {
+	private static function extractSignatures( $text, ?Title $title = null ) {
 		$lines = explode( "\n", $text );
 
 		$output = [];
 
-		$lineNumber = 0;
-
 		foreach ( $lines as $line ) {
-			++$lineNumber;
-
 			// Look for the last user link on the line.
 			$userData = self::getUserFromLine( $line, $title );
 			if ( $userData === false ) {
@@ -1046,18 +1076,16 @@ abstract class EchoDiscussionParser {
 			$match = explode( '|', $match, 2 );
 			$title = Title::newFromText( $match[0] );
 
-			// figure out if we the link is related to a user
+			// figure out if the link is related to a user
 			if (
-				$title &&
-				( $title->getNamespace() === NS_USER || $title->getNamespace() === NS_USER_TALK )
+				$title
+				&& ( $title->getNamespace() === NS_USER || $title->getNamespace() === NS_USER_TALK )
+				&& !$title->isSubpage()
 			) {
 				$usernames[] = $title->getText();
 			} elseif ( $title && $title->isSpecial( 'Contributions' ) ) {
 				$parts = explode( '/', $title->getText(), 2 );
 				$usernames[] = end( $parts );
-			} else {
-				// move on to next matched title-like excerpt
-				continue;
 			}
 		}
 
@@ -1074,8 +1102,10 @@ abstract class EchoDiscussionParser {
 	 * - First element is the position of the signature.
 	 * - Second element is the normalised user name.
 	 */
-	public static function getUserFromLine( $line, Title $title = null ) {
+	public static function getUserFromLine( $line, ?Title $title = null ) {
 		$parser = MediaWikiServices::getInstance()->getParser();
+		$userNameUtils = MediaWikiServices::getInstance()->getUserNameUtils();
+		$userFactory = MediaWikiServices::getInstance()->getUserFactory();
 
 		/*
 		 * First we call extractUsersFromLine to get all the potential usernames
@@ -1088,8 +1118,15 @@ abstract class EchoDiscussionParser {
 		foreach ( $usernames as $username ) {
 			// generate (dateless) signature from the user we think we've
 			// discovered the signature from
-			// don't validate the username - anon (IP) is fine!
-			$user = User::newFromName( $username, false );
+			if ( $userNameUtils->isIP( $username ) ) {
+				$user = $userFactory->newAnonymous( $username );
+			} else {
+				$user = $userFactory->newFromName( $username );
+				if ( !$user ) {
+					// Invalid username, so this link can't be any user's signature
+					continue;
+				}
+			}
 			$sig = $parser->preSaveTransform(
 				'~~~',
 				$title ?: Title::newMainPage(),
@@ -1186,7 +1223,6 @@ abstract class EchoDiscussionParser {
 	 * Gets a regular expression that will match this wiki's
 	 * timestamps as given by ~~~~.
 	 *
-	 * @throws MWException
 	 * @return string regular expression fragment.
 	 */
 	public static function getTimestampRegex() {
@@ -1220,7 +1256,7 @@ abstract class EchoDiscussionParser {
 		}
 
 		if ( !preg_match( "/$output/u", $exemplarTimestamp ) ) {
-			throw new MWException( "Timestamp regex does not match exemplar" );
+			throw new RuntimeException( "Timestamp regex does not match exemplar" );
 		}
 
 		self::$timestampRegex = $output;
@@ -1240,10 +1276,10 @@ abstract class EchoDiscussionParser {
 	public static function getTextSnippet(
 		$text, Language $lang, $length = self::DEFAULT_SNIPPET_LENGTH, $title = null, $linestart = true
 	) {
+		$title ??= PageReferenceValue::localReference( NS_SPECIAL, 'Badtitle/title not set in ' . __METHOD__ );
 		// Parse wikitext
-		$html = MediaWikiServices::getInstance()->getMessageCache()->parse( $text, $title, $linestart )->getText( [
-			'enableSectionEditLinks' => false
-		] );
+		$html = MediaWikiServices::getInstance()->getMessageCache()
+			->parseWithPostprocessing( $text, $title, $linestart, false, $lang )->getContentHolderText();
 		$plaintext = trim( Sanitizer::stripAllTags( $html ) );
 		return $lang->truncateForVisual( $plaintext, $length );
 	}
@@ -1279,3 +1315,5 @@ abstract class EchoDiscussionParser {
 		return $lang->truncateForVisual( $section['section-title'] . ' ' . $section['section-text'], $length );
 	}
 }
+
+class_alias( DiscussionParser::class, 'EchoDiscussionParser' );

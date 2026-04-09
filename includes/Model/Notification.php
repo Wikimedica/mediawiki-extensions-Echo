@@ -2,27 +2,16 @@
 
 namespace MediaWiki\Extension\Notifications\Model;
 
-use Bundleable;
-use Hooks;
-use InvalidArgumentException;
+use MediaWiki\Extension\Notifications\Bundleable;
+use MediaWiki\Extension\Notifications\Hooks\HookRunner;
 use MediaWiki\Extension\Notifications\Mapper\NotificationMapper;
+use MediaWiki\Extension\Notifications\Notifier;
+use MediaWiki\Extension\Notifications\NotifUser;
 use MediaWiki\MediaWikiServices;
-use MWEchoNotifUser;
-use MWException;
+use MediaWiki\User\User;
 use stdClass;
-use User;
 
 class Notification extends AbstractEntity implements Bundleable {
-
-	/**
-	 * @var User
-	 */
-	protected $user;
-
-	/**
-	 * @var Event
-	 */
-	protected $event;
 
 	/**
 	 * The target page object for the notification if there is one. Null means
@@ -32,10 +21,7 @@ class Notification extends AbstractEntity implements Bundleable {
 	 */
 	protected $targetPages;
 
-	/**
-	 * @var string
-	 */
-	protected $timestamp;
+	protected string $timestamp;
 
 	/**
 	 * @var string|null
@@ -54,73 +40,39 @@ class Notification extends AbstractEntity implements Bundleable {
 	protected $bundledNotifications;
 
 	/**
-	 * Do not use this constructor.
-	 */
-	protected function __construct() {
-	}
-
-	/**
 	 * Creates an Notification object based on event and user
-	 * @param array $info The following keys are required:
-	 * - 'event' The Event being notified about.
-	 * - 'user' The User being notified.
-	 * @throws MWException
-	 * @return Notification
 	 */
-	public static function create( array $info ) {
-		$obj = new Notification();
-		static $validFields = [ 'event', 'user' ];
-
-		foreach ( $validFields as $field ) {
-			if ( isset( $info[$field] ) ) {
-				$obj->$field = $info[$field];
-			} else {
-				throw new MWException( "Field $field is required" );
-			}
-		}
-
-		if ( !$obj->user instanceof User ) {
-			throw new InvalidArgumentException( 'Invalid user parameter, expected: User object' );
-		}
-
-		if ( !$obj->event instanceof Event ) {
-			throw new InvalidArgumentException( 'Invalid event parameter, expected: Event object' );
-		}
-
+	public function __construct(
+		protected User $user,
+		protected Event $event,
+	) {
 		// Notification timestamp should be the same as event timestamp
-		$obj->timestamp = $obj->event->getTimestamp();
-		// Safe fallback
-		if ( !$obj->timestamp ) {
-			$obj->timestamp = wfTimestampNow();
-		}
-
-		// @Todo - Database insert logic should not be inside the model
-		$obj->insert();
-
-		return $obj;
+		// Otherwise use safe fallback
+		$this->timestamp = $this->event->getTimestamp() ?: wfTimestampNow();
 	}
 
 	/**
 	 * Adds this new notification object to the backend storage.
 	 */
-	protected function insert() {
+	public function insert() {
 		global $wgEchoNotifications;
 
 		$notifMapper = new NotificationMapper();
 
+		$services = MediaWikiServices::getInstance();
+		$hookRunner = new HookRunner( $services->getHookContainer() );
 		// Get the bundle key for this event if web bundling is enabled
 		$bundleKey = '';
 		if ( !empty( $wgEchoNotifications[$this->event->getType()]['bundle']['web'] ) ) {
-			Hooks::run( 'EchoGetBundleRules', [ $this->event, &$bundleKey ] );
+			Notifier::getBundleRules( $this->event, $bundleKey );
 		}
 
-		// @phan-suppress-next-line PhanImpossibleCondition May be set by hook
 		if ( $bundleKey ) {
 			$hash = md5( $bundleKey );
 			$this->bundleHash = $hash;
 		}
 
-		$notifUser = MWEchoNotifUser::newFromUser( $this->user );
+		$notifUser = NotifUser::newFromUser( $this->user );
 
 		// Add listener to refresh notification count upon insert
 		$notifMapper->attachListener( 'insert', 'refresh-notif-count',
@@ -129,14 +81,14 @@ class Notification extends AbstractEntity implements Bundleable {
 			}
 		);
 
+		$this->event->acquireId();
 		$notifMapper->insert( $this );
 
 		if ( $this->event->getCategory() === 'edit-user-talk' ) {
-			MediaWikiServices::getInstance()
-				->getTalkPageNotificationManager()
+			$services->getTalkPageNotificationManager()
 				->setUserHasNewMessages( $this->user );
 		}
-		Hooks::run( 'EchoCreateNotificationComplete', [ $this ] );
+		$hookRunner->onEchoCreateNotificationComplete( $this );
 	}
 
 	/**
@@ -145,21 +97,21 @@ class Notification extends AbstractEntity implements Bundleable {
 	 * @param TargetPage[]|null $targetPages An array of TargetPage instances, or null if not loaded.
 	 * @return Notification|false False if failed to load/unserialize
 	 */
-	public static function newFromRow( $row, array $targetPages = null ) {
-		$notification = new Notification();
-
+	public static function newFromRow( $row, ?array $targetPages = null ) {
 		if ( property_exists( $row, 'event_type' ) ) {
-			$notification->event = Event::newFromRow( $row );
+			$event = Event::newFromRow( $row );
 		} else {
-			$notification->event = Event::newFromID( $row->notification_event );
+			$event = Event::newFromID( $row->notification_event );
 		}
-
-		if ( $notification->event === false ) {
+		if ( $event === false ) {
 			return false;
 		}
 
+		$user = User::newFromId( $row->notification_user );
+
+		$notification = new Notification( $user, $event );
+
 		$notification->targetPages = $targetPages;
-		$notification->user = User::newFromId( $row->notification_user );
 		// Notification timestamp should never be empty
 		$notification->timestamp = wfTimestamp( TS_MW, $row->notification_timestamp );
 		$notification->readTimestamp = wfTimestampOrNull( TS_MW, $row->notification_read_timestamp );
@@ -183,7 +135,6 @@ class Notification extends AbstractEntity implements Bundleable {
 	}
 
 	/**
-	 * Getter method
 	 * @return Event The event for this notification
 	 */
 	public function getEvent() {
@@ -199,7 +150,6 @@ class Notification extends AbstractEntity implements Bundleable {
 	}
 
 	/**
-	 * Getter method
 	 * @return string Notification creation timestamp
 	 */
 	public function getTimestamp() {
@@ -207,19 +157,17 @@ class Notification extends AbstractEntity implements Bundleable {
 	}
 
 	/**
-	 * Getter method
 	 * @return string|null Notification read timestamp
 	 */
 	public function getReadTimestamp() {
 		return $this->readTimestamp;
 	}
 
-	public function isRead() {
+	public function isRead(): bool {
 		return $this->getReadTimestamp() !== null;
 	}
 
 	/**
-	 * Getter method
 	 * @return string|null Notification bundle hash
 	 */
 	public function getBundleHash() {
@@ -240,7 +188,7 @@ class Notification extends AbstractEntity implements Bundleable {
 		$this->bundledNotifications = $notifications;
 	}
 
-	public function getBundledNotifications() {
+	public function getBundledNotifications(): ?array {
 		return $this->bundledNotifications;
 	}
 

@@ -4,18 +4,21 @@ namespace MediaWiki\Extension\Notifications\Formatters;
 
 use InvalidArgumentException;
 use JsonSerializable;
-use Language;
 use MediaWiki\Extension\Notifications\Controller\NotificationController;
 use MediaWiki\Extension\Notifications\Model\Event;
+use MediaWiki\Language\Language;
+use MediaWiki\Language\RawMessage;
 use MediaWiki\MediaWikiServices;
+use MediaWiki\Message\Message;
+use MediaWiki\Parser\Sanitizer;
 use MediaWiki\Revision\RevisionRecord;
-use Message;
+use MediaWiki\SpecialPage\SpecialPage;
+use MediaWiki\Title\Title;
+use MediaWiki\User\User;
+use MediaWiki\User\UserIdentity;
+use MediaWiki\WikiMap\WikiMap;
 use MessageLocalizer;
-use MessageSpecifier;
-use SpecialPage;
-use Title;
-use User;
-use WikiMap;
+use Wikimedia\Message\MessageSpecifier;
 use Wikimedia\Timestamp\TimestampException;
 
 /**
@@ -54,48 +57,21 @@ abstract class EchoEventPresentationModel implements JsonSerializable, MessageLo
 	 */
 	public const SECTION_TITLE_RECOMMENDED_LENGTH = 50;
 
-	/**
-	 * @var Event
-	 */
-	protected $event;
-
-	/**
-	 * @var Language
-	 */
-	protected $language;
-
-	/**
-	 * @var string
-	 */
-	protected $type;
-
-	/**
-	 * @var User for permissions checking
-	 */
-	private $user;
-
-	/**
-	 * @var string 'web' or 'email'
-	 */
-	private $distributionType;
+	protected string $type;
 
 	/**
 	 * @param Event $event
 	 * @param Language $language
 	 * @param User $user Only used for permissions checking and GENDER
-	 * @param string $distributionType
+	 * @param string $distributionType 'web' or 'email'
 	 */
 	protected function __construct(
-		Event $event,
-		Language $language,
-		User $user,
-		$distributionType
+		protected Event $event,
+		protected Language $language,
+		private readonly User $user,
+		private readonly string $distributionType,
 	) {
-		$this->event = $event;
 		$this->type = $event->getType();
-		$this->language = $language;
-		$this->user = $user;
-		$this->distributionType = $distributionType;
 	}
 
 	/**
@@ -127,6 +103,7 @@ abstract class EchoEventPresentationModel implements JsonSerializable, MessageLo
 		global $wgEchoNotifications;
 		// @todo don't depend upon globals
 
+		/** @var class-string<EchoEventPresentationModel> $class */
 		$class = $wgEchoNotifications[$event->getType()]['presentation-model'];
 		return new $class( $event, $language, $user, $distributionType );
 	}
@@ -311,7 +288,7 @@ abstract class EchoEventPresentationModel implements JsonSerializable, MessageLo
 			// Not deleted
 			return [
 				$this->getTruncatedUsername( $agent ),
-				$agent->getName()
+				$agent->getName(),
 			];
 		} else {
 			// Deleted/hidden
@@ -490,6 +467,22 @@ abstract class EchoEventPresentationModel implements JsonSerializable, MessageLo
 	}
 
 	/**
+	 * @return Message
+	 */
+	final protected function getRevisionCommentMessage() {
+		$revision = $this->event->getRevision();
+		if ( $revision && $revision->getComment() && $this->userCan( RevisionRecord::DELETED_COMMENT ) ) {
+			// TODO: what's the difference from DiscussionParser::getTextSnippetFromSummary?
+			$summary = $revision->getComment()->text;
+			$summary = MediaWikiServices::getInstance()->getCommentFormatter()->format( $summary );
+			$summary = Sanitizer::stripAllTags( $summary );
+		} else {
+			$summary = $this->msg( 'rev-deleted-comment' )->text();
+		}
+		return new RawMessage( '$1', [ Message::plaintextParam( $summary ) ] );
+	}
+
+	/**
 	 * Array of secondary link details, including possibly-relative URLs, label,
 	 * description & icon name.
 	 *
@@ -513,11 +506,11 @@ abstract class EchoEventPresentationModel implements JsonSerializable, MessageLo
 	 *                     ],
 	 *                     'messages' => [
 	 *                         'confirmation' => [
-	 *                         	'title' => 'message (parsed as HTML)',
-	 *                         	'description' => 'optional message (parsed as HTML)'
+	 *                              'title' => 'message (parsed as HTML)',
+	 *                              'description' => 'optional message (parsed as HTML)'
 	 *                         ]
 	 *                     ]
-	 *                 	]
+	 *                 ]
 	 *                 'prioritized' => (bool) true to request the link be placed outside the action menu.
 	 *                                  false or omitted for the default behavior. By default, a link will
 	 *                                  be placed inside the menu, unless there are maxPrioritizedActions
@@ -562,10 +555,10 @@ abstract class EchoEventPresentationModel implements JsonSerializable, MessageLo
 	}
 
 	/**
-	 * @param User $user
+	 * @param UserIdentity $user
 	 * @return string
 	 */
-	protected function getTruncatedUsername( User $user ) {
+	protected function getTruncatedUsername( UserIdentity $user ) {
 		return $this->language->embedBidi( $this->language->truncateForVisual(
 			$user->getName(), self::USERNAME_RECOMMENDED_LENGTH, '...', false ) );
 	}
@@ -608,7 +601,7 @@ abstract class EchoEventPresentationModel implements JsonSerializable, MessageLo
 			'label' => $this->language->embedBidi( $truncatedLabel ),
 			'tooltip' => $isTruncated ? $label : '',
 			'description' => '',
-			'icon' => 'userAvatar',
+			'icon' => $user->isTemp() ? 'userTemporary' : 'userAvatar',
 			'prioritized' => true,
 		];
 	}

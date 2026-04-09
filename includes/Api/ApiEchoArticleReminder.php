@@ -2,11 +2,11 @@
 
 namespace MediaWiki\Extension\Notifications\Api;
 
-use ApiBase;
 use DateInterval;
 use DateTime;
+use MediaWiki\Api\ApiBase;
 use MediaWiki\Extension\Notifications\Model\Event;
-use MWTimestamp;
+use MediaWiki\Utils\MWTimestamp;
 use Wikimedia\ParamValidator\ParamValidator;
 
 class ApiEchoArticleReminder extends ApiBase {
@@ -55,11 +55,12 @@ class ApiEchoArticleReminder extends ApiBase {
 		);
 		MediaWikiServices::getInstance()->getJobQueueGroup()->push( $job );*/
 		$result += [
-			'result' => 'success'
+			'result' => 'success',
 		];
 		$this->getResult()->addValue( 'query', $this->getModuleName(), $result );
 	}
 
+	/** @inheritDoc */
 	public function getAllowedParams() {
 		return [
 			'pageid' => [
@@ -81,14 +82,17 @@ class ApiEchoArticleReminder extends ApiBase {
 		];
 	}
 
+	/** @inheritDoc */
 	public function needsToken() {
 		return 'csrf';
 	}
 
+	/** @inheritDoc */
 	public function mustBePosted() {
 		return true;
 	}
 
+	/** @inheritDoc */
 	public function isWriteMode() {
 		return true;
 	}
@@ -111,6 +115,7 @@ class ApiEchoArticleReminder extends ApiBase {
 		];
 	}
 
+	/** @inheritDoc */
 	public function getHelpUrls() {
 		return 'https://www.mediawiki.org/wiki/Special:MyLanguage/Echo_(Notifications)/API';
 	}

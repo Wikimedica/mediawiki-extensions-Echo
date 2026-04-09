@@ -1,8 +1,14 @@
 <?php
 
-use MediaWiki\Extension\Notifications\Push\Utils;
+namespace MediaWiki\Extension\Notifications\Test\Integration\Push;
 
-/** @covers \MediaWiki\Extension\Notifications\Push\Utils */
+use MediaWiki\Extension\Notifications\Push\Utils;
+use MediaWikiIntegrationTestCase;
+
+/**
+ * @covers \MediaWiki\Extension\Notifications\Push\Utils
+ * @group Database
+ */
 class UtilsTest extends MediaWikiIntegrationTestCase {
 
 	public function testGetLoggedInPushId(): void {

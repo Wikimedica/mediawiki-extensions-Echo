@@ -1,42 +1,17 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications;
+
+use MediaWiki\Extension\Notifications\Model\Event;
+use MediaWiki\User\Options\UserOptionsLookup;
 use MediaWiki\User\UserGroupManager;
 use MediaWiki\User\UserIdentity;
-use MediaWiki\User\UserOptionsLookup;
 
 /**
  * An object that manages attributes of echo notifications: category, eligibility,
  * group, section etc.
  */
-class EchoAttributeManager {
-	/**
-	 * @var UserGroupManager
-	 */
-	private $userGroupManager;
-
-	/** @var UserOptionsLookup */
-	private $userOptionsLookup;
-
-	/**
-	 * @var array[]
-	 */
-	protected $notifications;
-
-	/**
-	 * @var array[]
-	 */
-	protected $categories;
-
-	/**
-	 * @var bool[]
-	 */
-	protected $defaultNotifyTypeAvailability;
-
-	/**
-	 * @var array[]
-	 */
-	protected $notifyTypeAvailabilityByCategory;
-
+class AttributeManager {
 	/**
 	 * Notification section constant
 	 */
@@ -53,7 +28,7 @@ class EchoAttributeManager {
 	 */
 	public static $sections = [
 		self::ALERT,
-		self::MESSAGE
+		self::MESSAGE,
 	];
 
 	/**
@@ -74,21 +49,14 @@ class EchoAttributeManager {
 	 * @param UserOptionsLookup $userOptionsLookup
 	 */
 	public function __construct(
-		array $notifications,
-		array $categories,
-		array $defaultNotifyTypeAvailability,
-		array $notifyTypeAvailabilityByCategory,
-		UserGroupManager $userGroupManager,
-		UserOptionsLookup $userOptionsLookup
-	) {
 		// Extensions can define their own notifications and categories
-		$this->notifications = $notifications;
-		$this->categories = $categories;
-
-		$this->defaultNotifyTypeAvailability = $defaultNotifyTypeAvailability;
-		$this->notifyTypeAvailabilityByCategory = $notifyTypeAvailabilityByCategory;
-		$this->userGroupManager = $userGroupManager;
-		$this->userOptionsLookup = $userOptionsLookup;
+		protected array $notifications,
+		protected array $categories,
+		protected array $defaultNotifyTypeAvailability,
+		protected array $notifyTypeAvailabilityByCategory,
+		private readonly UserGroupManager $userGroupManager,
+		private readonly UserOptionsLookup $userOptionsLookup,
+	) {
 	}
 
 	/**
@@ -99,11 +67,21 @@ class EchoAttributeManager {
 	 * @return array
 	 */
 	public function getUserCallable( $type, $locator = self::ATTR_LOCATORS ) {
+		$locators = [];
+
 		if ( isset( $this->notifications[$type][$locator] ) ) {
-			return (array)$this->notifications[$type][$locator];
+			// if extension defines its own locators, use those as default locators set
+			$locators = (array)$this->notifications[$type][$locator];
 		}
 
-		return [];
+		if ( $locator === self::ATTR_LOCATORS && array_key_exists( $type, $this->notifications ) ) {
+			// additionally, inject our own default locator that uses extra['recipients'] key
+			$locators[] = [
+				[ UserLocator::class, 'locateFromEventExtra' ],
+				[ Event::RECIPIENTS_IDX ],
+			];
+		}
+		return $locators;
 	}
 
 	/**
@@ -259,6 +237,26 @@ class EchoAttributeManager {
 	}
 
 	/**
+	 * Get category title (a description shown in preferences and in digest emails).
+	 *
+	 * @param string $category
+	 * @return string Message key
+	 */
+	public function getCategoryTitle( string $category ): string {
+		return $this->categories[$category]['title'] ?? 'echo-category-title-' . $category;
+	}
+
+	/**
+	 * Get category tooltip (additional description shown in preferences).
+	 *
+	 * @param string $category
+	 * @return ?string Message key, or null to show no tooltip
+	 */
+	public function getCategoryTooltip( string $category ): ?string {
+		return $this->categories[$category]['tooltip'] ?? null;
+	}
+
+	/**
 	 * Get the notification category for a notification type
 	 *
 	 * @param string $notificationType A notification type defined in $wgEchoNotifications
@@ -280,9 +278,9 @@ class EchoAttributeManager {
 	 * Gets an associative array mapping categories to the notification types in
 	 * the category
 	 *
-	 * @return array[] Associative array with category as key
+	 * @return array<string,string[]> Associative array with category as key
 	 */
-	public function getEventsByCategory() {
+	public function getEventsByCategory(): array {
 		$eventsByCategory = [];
 
 		foreach ( $this->categories as $category => $categoryDetails ) {
@@ -399,3 +397,5 @@ class EchoAttributeManager {
 	}
 
 }
+
+class_alias( AttributeManager::class, 'EchoAttributeManager' );

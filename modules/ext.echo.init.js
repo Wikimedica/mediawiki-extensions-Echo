@@ -1,3 +1,7 @@
+/**
+ * @module module:ext.echo.init
+ */
+
 /* eslint-disable no-jquery/no-global-selector */
 mw.echo = mw.echo || {};
 mw.echo.config = mw.echo.config || {};
@@ -9,65 +13,46 @@ mw.echo.config.maxPrioritizedActions = 2;
  */
 function initDesktop() {
 	'use strict';
-	var uri;
 
 	// Remove ?markasread=XYZ from the URL
-	try {
-		uri = new mw.Uri();
-		if ( uri.query.markasread !== undefined ) {
-			delete uri.query.markasread;
-			delete uri.query.markasreadwiki;
-			window.history.replaceState( null, document.title, uri );
-		}
-	} catch ( e ) {
-		// Catch problems when the URI is malformed (T261799)
-		// e.g. #/media/Fitxer:Campbells_Soup_Cans_MOMA_reduced_80%.jpg
+	const url = new URL( location.href );
+	if ( url.searchParams.has( 'markasread' ) ) {
+		url.searchParams.delete( 'markasread' );
+		url.searchParams.delete( 'markasreadwiki' );
+		history.replaceState( null, '', url );
 	}
 
-	// Activate ooui
-	$( function () {
-		var selectedWidget,
-			echoApi,
-			messageController,
-			alertController,
-			messageModelManager,
-			alertModelManager,
-			unreadMessageCounter,
-			unreadAlertCounter,
-			maxNotificationCount = require( './config.json' ).EchoMaxNotificationCount,
+	// Activate OOUI
+	$( () => {
+		const maxNotificationCount = require( './config.json' ).EchoMaxNotificationCount,
 			pollingRate = require( './config.json' ).EchoPollForUpdates,
 			documentTitle = document.title,
-			$existingAlertLink = $( '#pt-notifications-alert a' ),
-			$existingMessageLink = $( '#pt-notifications-notice a' ),
-			numAlerts = $existingAlertLink.attr( 'data-counter-num' ),
-			numMessages = $existingMessageLink.attr( 'data-counter-num' ),
-			badgeLabelAlerts = $existingAlertLink.attr( 'data-counter-text' ),
-			badgeLabelMessages = $existingMessageLink.attr( 'data-counter-text' ),
-			// eslint-disable-next-line no-jquery/no-class-state
-			hasUnseenAlerts = $existingAlertLink.hasClass( 'mw-echo-unseen-notifications' ),
-			// eslint-disable-next-line no-jquery/no-class-state
-			hasUnseenMessages = $existingMessageLink.hasClass( 'mw-echo-unseen-notifications' ),
-			// latestMessageNotifTime is the time of most recent notification that came when we called showNotificationSnippet last
-			// the function showNotificationSnippet returns the time of the latest notification and latestMessageNotifTime is updated
-			latestMessageNotifTime = new Date(),
-			latestAlertNotifTime = new Date(),
-			alertCount = parseInt( numAlerts ),
-			messageCount = parseInt( numMessages ),
-			loadingPromise = null,
-			// Store links
-			links = {
-				notifications: $existingAlertLink.attr( 'href' ) || mw.util.getUrl( 'Special:Notifications' ),
-				preferences: ( $( '#pt-preferences a' ).attr( 'href' ) || mw.util.getUrl( 'Special:Preferences' ) ) +
-					'#mw-prefsection-echo'
-			};
+			$allNotifBadges = $( 'a[data-mw-notifications-section]' );
 
-		function updateDocumentTitleWithNotificationCount( totalAlertCount, totalMessageCount ) {
-			var totalCount = totalAlertCount + totalMessageCount,
-				convertedTotalCount,
-				newTitle = documentTitle;
+		let loadingPromise = null;
+		let anyHasUnseen = false;
+		const badgeControllers = {};
+		const notificationCounts = {};
 
+		$allNotifBadges.each( ( i, el ) => {
+			const $badge = $( el );
+			const section = $badge.attr( 'data-mw-notifications-section' );
+			const numItems = $badge.attr( 'data-counter-num' );
+			// eslint-disable-next-line no-jquery/no-class-state
+			const hasUnseen = $badge.hasClass( 'mw-echo-unseen-notifications' );
+			notificationCounts[ section ] = parseInt( numItems );
+			anyHasUnseen = anyHasUnseen || hasUnseen;
+		} );
+
+		function updateDocumentTitleWithNotificationCount( counts ) {
+			let totalCount = 0;
+			for ( const section in counts ) {
+				totalCount += counts[ section ];
+			}
+
+			let newTitle = documentTitle;
 			if ( totalCount > 0 ) {
-				convertedTotalCount = totalCount <= maxNotificationCount ? totalCount : maxNotificationCount + 1;
+				let convertedTotalCount = totalCount <= maxNotificationCount ? totalCount : maxNotificationCount + 1;
 				convertedTotalCount = mw.msg( 'echo-badge-count', mw.language.convertNumber( convertedTotalCount ) );
 				newTitle = mw.msg( 'parentheses', convertedTotalCount ) + ' ' + documentTitle;
 			}
@@ -82,11 +67,9 @@ function initDesktop() {
 		 * @return {Date} Timestamp of latest notification
 		 */
 		function showNotificationSnippet( modelManager, highestNotifTime ) {
-			var timestampAsDate,
-				highestTime = new Date();
-			highestTime = highestNotifTime;
-			modelManager.getLocalNotifications().forEach( function ( notificationItem ) {
-				timestampAsDate = new Date( notificationItem.timestamp );
+			let highestTime = highestNotifTime;
+			modelManager.getLocalNotifications().forEach( ( notificationItem ) => {
+				const timestampAsDate = new Date( notificationItem.timestamp );
 				if ( timestampAsDate > highestNotifTime ) {
 					if ( timestampAsDate > highestTime ) {
 						highestTime = timestampAsDate;
@@ -95,7 +78,7 @@ function initDesktop() {
 						mw.notify( $.parseHTML( notificationItem.content.header ), { title: mw.msg( 'echo-displaysnippet-title' ) } );
 					}
 				}
-			}
+			},
 			);
 			return highestTime;
 		}
@@ -104,10 +87,10 @@ function initDesktop() {
 		 * Change the seen state of badges if there are any unseen notifications.
 		 *
 		 * @param {mw.echo.dm.ModelManager} modelManager
-		 * @param {mw.echo.ui.NotificationBadgeWidget} badgeWidget
+		 * @param {mw.echo.ui.NotificationBadgeController} badgeWidget
 		 */
 		function updateBadgeState( modelManager, badgeWidget ) {
-			modelManager.getLocalNotifications().forEach( function ( notificationItem ) {
+			modelManager.getLocalNotifications().forEach( ( notificationItem ) => {
 				if ( !notificationItem.isSeen() ) {
 					badgeWidget.updateBadgeSeenState( true );
 				}
@@ -131,7 +114,7 @@ function initDesktop() {
 
 		// Change document title on initialization only when polling rate feature flag is non-zero.
 		if ( isLivePollingFeatureEnabledOnWiki() && userHasOptedInToLiveNotifications() ) {
-			updateDocumentTitleWithNotificationCount( alertCount, messageCount );
+			updateDocumentTitleWithNotificationCount( notificationCounts );
 		}
 
 		function loadEcho() {
@@ -139,100 +122,81 @@ function initDesktop() {
 				return loadingPromise;
 			}
 			// This part executes only once, either when header icons are clicked or after completion of 60secs whichever occur first.
-			echoApi = new mw.echo.api.EchoApi();
+			const echoApi = new mw.echo.api.EchoApi();
 
-			loadingPromise = mw.loader.using( 'ext.echo.ui.desktop' ).then( function () {
-
+			loadingPromise = mw.loader.using( 'ext.echo.ui.desktop' ).then( () => {
 				// Overlay
 				mw.echo.ui.$overlay.appendTo( document.body );
 
-				unreadAlertCounter = new mw.echo.dm.UnreadNotificationCounter( echoApi, 'alert', maxNotificationCount );
-				alertModelManager = new mw.echo.dm.ModelManager( unreadAlertCounter, { type: 'alert' } );
-				alertController = new mw.echo.Controller( echoApi, alertModelManager );
+				$allNotifBadges.each( ( i, el ) => {
+					const $badge = $( el );
+					const section = $badge.attr( 'data-mw-notifications-section' );
 
-				mw.echo.ui.alertWidget = new mw.echo.ui.NotificationBadgeWidget(
-					alertController,
-					alertModelManager,
-					links,
-					{
-						numItems: Number( numAlerts ),
-						convertedNumber: badgeLabelAlerts,
-						hasUnseen: hasUnseenAlerts,
-						badgeIcon: 'bell',
-						$overlay: mw.echo.ui.$overlay,
-						href: $existingAlertLink.attr( 'href' )
-					}
-				);
+					const numItems = $badge.attr( 'data-counter-num' );
+					const convertedNumber = $badge.attr( 'data-counter-text' );
+					// eslint-disable-next-line no-jquery/no-class-state
+					const hasUnseen = $badge.hasClass( 'mw-echo-unseen-notifications' );
+					const badgeIcon = $badge.attr( 'data-badge-icon' );
 
-				// Replace the link button with the ooui button
-				$existingAlertLink.parent().replaceWith( mw.echo.ui.alertWidget.$element );
+					const unreadCounter = new mw.echo.dm.UnreadNotificationCounter( echoApi, section, maxNotificationCount );
+					const modelManager = new mw.echo.dm.ModelManager( unreadCounter, { type: section } );
+					const controller = new mw.echo.Controller( echoApi, modelManager );
+					const links = {
+						notifications: $badge.attr( 'href' ) || mw.util.getUrl( 'Special:Notifications' ),
+						preferences: ( $( '#pt-preferences a' ).attr( 'href' ) || mw.util.getUrl( 'Special:Preferences' ) ) +
+							'#mw-prefsection-echo',
+					};
 
-				alertModelManager.on( 'allTalkRead', function () {
-					// If there was a talk page notification, get rid of it
-					$( '#pt-talk-alert' ).remove();
-				} );
-
-				// listen to event countChange and change title only if polling rate is non-zero
-				if ( isLivePollingFeatureEnabledOnWiki() ) {
-					alertModelManager.getUnreadCounter().on( 'countChange', function ( count ) {
-						alertController.fetchLocalNotifications().then( function () {
-							updateBadgeState( alertModelManager, mw.echo.ui.alertWidget );
-							if ( userHasOptedInToLiveNotifications() ) {
-								latestAlertNotifTime = showNotificationSnippet( alertModelManager, latestAlertNotifTime );
-								alertCount = count;
-								updateDocumentTitleWithNotificationCount( count, messageCount );
-							}
-						} );
-					} );
-				}
-
-				// Load message button and popup if messages exist
-				if ( $existingMessageLink.length ) {
-					unreadMessageCounter = new mw.echo.dm.UnreadNotificationCounter( echoApi, 'message', maxNotificationCount );
-					messageModelManager = new mw.echo.dm.ModelManager( unreadMessageCounter, { type: 'message' } );
-					messageController = new mw.echo.Controller( echoApi, messageModelManager );
-
-					mw.echo.ui.messageWidget = new mw.echo.ui.NotificationBadgeWidget(
-						messageController,
-						messageModelManager,
+					const badgeController = new mw.echo.ui.NotificationBadgeController(
+						controller,
+						modelManager,
 						links,
 						{
+							numItems: Number( numItems ),
+							convertedNumber: convertedNumber,
+							hasUnseen: hasUnseen,
+							badgeIcon: badgeIcon,
 							$overlay: mw.echo.ui.$overlay,
-							numItems: Number( numMessages ),
-							hasUnseen: hasUnseenMessages,
-							badgeIcon: 'tray',
-							convertedNumber: badgeLabelMessages,
-							href: $existingMessageLink.attr( 'href' )
-						}
+							$badge: $badge,
+						},
 					);
+					badgeControllers[ section ] = badgeController;
 
-					// Replace the link button with the ooui button
-					$existingMessageLink.parent().replaceWith( mw.echo.ui.messageWidget.$element );
+					modelManager.on( 'allTalkRead', () => {
+						// If there was a talk page notification, get rid of it
+						$( '#pt-talk-alert' ).remove();
+					} );
 
 					// listen to event countChange and change title only if polling rate is non-zero
 					if ( isLivePollingFeatureEnabledOnWiki() ) {
-						messageModelManager.getUnreadCounter().on( 'countChange', function ( count ) {
-							messageController.fetchLocalNotifications().then( function () {
-								updateBadgeState( messageModelManager, mw.echo.ui.messageWidget );
+						// latestNotifTime is the time of most recent notification that came when we called showNotificationSnippet last
+						// the function showNotificationSnippet returns the time of the latest notification and latestNotifTime is updated
+						let latestNotifTime = new Date();
+						modelManager.getUnreadCounter().on( 'countChange', ( count ) => {
+							controller.fetchLocalNotifications().then( () => {
+								updateBadgeState( modelManager, badgeController );
 								if ( userHasOptedInToLiveNotifications() ) {
-									latestMessageNotifTime = showNotificationSnippet( messageModelManager, latestMessageNotifTime );
-									messageCount = count;
-									updateDocumentTitleWithNotificationCount( alertCount, count );
+									latestNotifTime = showNotificationSnippet( modelManager, latestNotifTime );
+									notificationCounts[ section ] = count;
+									updateDocumentTitleWithNotificationCount( notificationCounts );
 								}
 							} );
 						} );
 					}
-				}
+
+					$badge.removeClass( 'mw-echo-notifications-badge-dimmed' );
+				} );
+
+				$allNotifBadges.off( 'click', badgeFirstClick );
 			} );
 			return loadingPromise;
-
 		}
 
 		// Respond to click on the notification button and load the UI on demand
-		$( '.mw-echo-notification-badge-nojs' ).on( 'click', function ( e ) {
-			var timeOfClick = mw.now(),
+		function badgeFirstClick( e ) {
+			const timeOfClick = mw.now(),
 				$badge = $( this ),
-				clickedSection = $badge.parent().prop( 'id' ) === 'pt-notifications-alert' ? 'alert' : 'message';
+				clickedSection = $( e.target ).closest( 'a' ).data( 'mw-notifications-section' );
 			if ( e.which !== 1 || $badge.data( 'clicked' ) ) {
 				// Do not return false (as that calls stopPropagation)
 				e.preventDefault();
@@ -245,40 +209,64 @@ function initDesktop() {
 			$badge.addClass( 'mw-echo-notifications-badge-dimmed' );
 
 			// Fire the notification API requests
-			echoApi = new mw.echo.api.EchoApi();
+			const echoApi = new mw.echo.api.EchoApi();
 			echoApi.fetchNotifications( clickedSection )
-				.then( function ( data ) {
-					mw.track( 'timing.MediaWiki.echo.overlay.api', mw.now() - timeOfClick );
+				.then( ( data ) => {
+					const now = mw.now();
+					mw.track( 'stats.mediawiki_echo_overlay_seconds', now - timeOfClick, {
+						component: 'api',
+					} );
+					// TODO remove graphite compatible call once new dashboards are created, T359347
+					mw.track( 'timing.MediaWiki.echo.overlay.api', now - timeOfClick );
 					return data;
 				} );
 
-			loadEcho().then( function () {
+			loadEcho().then( () => {
 				// Now that the module loaded, show the popup
-				selectedWidget = clickedSection === 'alert' ? mw.echo.ui.alertWidget : mw.echo.ui.messageWidget;
-				selectedWidget.once( 'finishLoading', function () {
+				const selectedWidget = badgeControllers[ clickedSection ];
+				selectedWidget.once( 'finishLoading', () => {
 					// Log timing after notifications are shown
-					mw.track( 'timing.MediaWiki.echo.overlay', mw.now() - timeOfClick );
+					const notificationsLoadedTime = mw.now();
+					mw.track( 'stats.mediawiki_echo_overlay_seconds', notificationsLoadedTime - timeOfClick, {
+						component: 'none',
+					} );
+					// TODO remove graphite compatible call once new dashboards are created, T359347
+					mw.track( 'timing.MediaWiki.echo.overlay', notificationsLoadedTime - timeOfClick );
 				} );
 				selectedWidget.popup.toggle( true );
-				mw.track( 'timing.MediaWiki.echo.overlay.ooui', mw.now() - timeOfClick );
+				const now = mw.now();
+				mw.track( 'stats.mediawiki_echo_overlay_seconds', now - timeOfClick, {
+					component: 'ooui',
+				} );
+				// TODO remove graphite compatible call once new dashboards are created, T359347
+				mw.track( 'timing.MediaWiki.echo.overlay.ooui', now - timeOfClick );
 
-				if ( hasUnseenAlerts || hasUnseenMessages ) {
+				if ( anyHasUnseen ) {
 					// Clicked on the flyout due to having unread notifications
 					// This is part of tracking how likely users are to click a badge with unseen notifications.
 					// The other part is the 'echo.unseen' counter, see EchoHooks::onSkinTemplateNavigationUniversal().
+					// TODO: remove the dedicated Graphite metric counter.MediaWiki.echo.unseen.click once
+					// dashboard consuming Prometheus is setup, T381607
 					mw.track( 'counter.MediaWiki.echo.unseen.click' );
+					mw.track( 'stats.mediawiki_echo_unseen_click_total', 1, {
+						wiki: mw.config.get( 'wgDBname' ),
+						// eslint-disable-next-line camelcase
+						user_type: getUserTypeForStats(),
+					} );
 				}
-			}, function () {
+			}, () => {
 				// Un-dim badge if loading failed
 				$badge.removeClass( 'mw-echo-notifications-badge-dimmed' );
 			} );
 			// Prevent default. Do not return false (as that calls stopPropagation)
 			e.preventDefault();
-		} );
+		}
+		$allNotifBadges.on( 'click', badgeFirstClick );
 
 		function pollForNotificationCountUpdates() {
-			alertController.refreshUnreadCount();
-			messageController.refreshUnreadCount();
+			for ( const section in badgeControllers ) {
+				badgeControllers[ section ].controller.refreshUnreadCount();
+			}
 			// Make notification update after n*pollingRate(time in secs) where n depends on document.hidden
 			setTimeout( pollForNotificationCountUpdates, ( document.hidden ? 5 : 1 ) * pollingRate * 1000 );
 		}
@@ -297,17 +285,34 @@ function initDesktop() {
 }
 
 /**
+ * Get the user type for stats metrics
+ * Needs to be in sync with Echo/includes/Hooks.php
+ *
+ * @return {string}
+ */
+function getUserTypeForStats() {
+	if ( mw.user.isAnon() ) {
+		return 'ip';
+	} else if ( mw.user.isTemp() ) {
+		return 'temp';
+	} else if ( mw.user.isNamed() ) {
+		return 'registered';
+	}
+	return 'unknown';
+}
+
+/**
  * Initialise a mobile experience instead
  */
 function initMobile() {
 	if ( !mw.user.isAnon() ) {
-		mw.loader.using( [ 'ext.echo.mobile', 'mobile.startup' ] ).then( function ( require ) {
+		mw.loader.using( [ 'ext.echo.mobile', 'mobile.startup' ] ).then( ( require ) => {
 			require( 'ext.echo.mobile' ).init();
 		} );
 	}
 }
 
-$( function () {
+$( () => {
 	if ( mw.config.get( 'wgMFMode' ) ) {
 		initMobile();
 	} else {

@@ -1,21 +1,29 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications;
+
+use MediaWiki\Context\RequestContext;
 use MediaWiki\Extension\Notifications\Formatters\EchoEventFormatter;
 use MediaWiki\Extension\Notifications\Formatters\EchoFlyoutFormatter;
 use MediaWiki\Extension\Notifications\Formatters\EchoModelFormatter;
 use MediaWiki\Extension\Notifications\Formatters\SpecialNotificationsFormatter;
 use MediaWiki\Extension\Notifications\Model\Event;
 use MediaWiki\Extension\Notifications\Model\Notification;
+use MediaWiki\Language\Language;
 use MediaWiki\Revision\RevisionRecord;
+use MediaWiki\User\User;
+use MediaWiki\User\UserIdentity;
+use MediaWiki\Utils\MWTimestamp;
+use MediaWiki\WikiMap\WikiMap;
 
 /**
  * Utility class that formats a notification in the format specified
  * @todo Make this a service with DI
  */
-class EchoDataOutputFormatter {
+class DataOutputFormatter {
 
 	/**
-	 * @var string[] type => class
+	 * @var array<string,class-string<EchoEventFormatter>> type => class
 	 */
 	protected static $formatters = [
 		'flyout' => EchoFlyoutFormatter::class,
@@ -74,10 +82,10 @@ class EchoDataOutputFormatter {
 		if ( $timeDiff > 172800 ) {
 			$date = self::getDateHeader( $user, $timestampMw );
 		// 'Today'
-		} elseif ( substr( self::getUserLocalTime( $user, $now ), 0, 8 ) === $dateFormat ) {
+		} elseif ( str_starts_with( self::getUserLocalTime( $user, $now ), $dateFormat ) ) {
 			$date = wfMessage( 'echo-date-today' )->escaped();
 		// 'Yesterday'
-		} elseif ( substr( self::getUserLocalTime( $user, $now - 86400 ), 0, 8 ) === $dateFormat ) {
+		} elseif ( str_starts_with( self::getUserLocalTime( $user, $now - 86400 ), $dateFormat ) ) {
 			$date = wfMessage( 'echo-date-yesterday' )->escaped();
 		} else {
 			$date = self::getDateHeader( $user, $timestampMw );
@@ -100,16 +108,12 @@ class EchoDataOutputFormatter {
 				'unix' => self::getUserLocalTime( $user, $timestamp, TS_UNIX ),
 				'utcmw' => $utcTimestampMW,
 				'mw' => $timestampMw,
-				'date' => $date
+				'date' => $date,
 			],
 		];
 
 		if ( $bundledIds ) {
 			$output['bundledIds'] = $bundledIds;
-		}
-
-		if ( $event->getVariant() ) {
-			$output['variant'] = $event->getVariant();
 		}
 
 		$title = $event->getTitle();
@@ -156,13 +160,14 @@ class EchoDataOutputFormatter {
 			$formatted = self::formatNotification( $event, $user, $format, $lang );
 			if ( $formatted === false ) {
 				// Can't display it, so mark it as read
-				EchoDeferredMarkAsDeletedUpdate::add( $event );
+				DeferredMarkAsDeletedUpdate::add( $event );
 				return false;
 			}
 			$output['*'] = $formatted;
 
-			if ( $notification->getBundledNotifications() &&
-				EchoServices::getInstance()->getAttributeManager()->isBundleExpandable( $event->getType() )
+			$bundledNotifications = $notification->getBundledNotifications();
+			if ( $bundledNotifications &&
+				Services::getInstance()->getAttributeManager()->isBundleExpandable( $event->getType() )
 			) {
 				$output['bundledNotifications'] = array_values( array_filter( array_map(
 					static function ( Notification $notification ) use ( $format, $user, $lang ) {
@@ -173,7 +178,7 @@ class EchoDataOutputFormatter {
 						$notification->getEvent()->setBundledEvents( [] );
 						return self::formatOutput( $notification, $format, $user, $lang );
 					},
-					array_merge( [ $notification ], $notification->getBundledNotifications() )
+					array_merge( [ $notification ], $bundledNotifications )
 				) ) );
 			}
 		}
@@ -216,13 +221,13 @@ class EchoDataOutputFormatter {
 	/**
 	 * Helper function for converting UTC timezone to a user's timezone
 	 *
-	 * @param User $user
+	 * @param UserIdentity $user
 	 * @param string|int $ts
 	 * @param int $format output format
 	 *
 	 * @return string
 	 */
-	public static function getUserLocalTime( User $user, $ts, $format = TS_MW ) {
+	public static function getUserLocalTime( UserIdentity $user, $ts, $format = TS_MW ) {
 		$timestamp = new MWTimestamp( $ts );
 		$timestamp->offsetForUser( $user );
 

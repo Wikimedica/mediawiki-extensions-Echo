@@ -9,21 +9,6 @@ use Wikimedia\Rdbms\IDatabase;
 
 class SubscriptionManager extends AbstractMapper {
 
-	/** @var IDatabase */
-	private $dbw;
-
-	/** @var IDatabase */
-	private $dbr;
-
-	/** @var NameTableStore */
-	private $pushProviderStore;
-
-	/** @var NameTableStore */
-	private $pushTopicStore;
-
-	/** @var int */
-	private $maxSubscriptionsPerUser;
-
 	/**
 	 * @param IDatabase $dbw primary DB connection (for writes)
 	 * @param IDatabase $dbr replica DB connection (for reads)
@@ -32,18 +17,13 @@ class SubscriptionManager extends AbstractMapper {
 	 * @param int $maxSubscriptionsPerUser
 	 */
 	public function __construct(
-		IDatabase $dbw,
-		IDatabase $dbr,
-		NameTableStore $pushProviderStore,
-		NameTableStore $pushTopicStore,
-		int $maxSubscriptionsPerUser
+		private readonly IDatabase $dbw,
+		private readonly IDatabase $dbr,
+		private readonly NameTableStore $pushProviderStore,
+		private readonly NameTableStore $pushTopicStore,
+		private readonly int $maxSubscriptionsPerUser,
 	) {
 		parent::__construct();
-		$this->dbw = $dbw;
-		$this->dbr = $dbr;
-		$this->pushProviderStore = $pushProviderStore;
-		$this->pushTopicStore = $pushTopicStore;
-		$this->maxSubscriptionsPerUser = $maxSubscriptionsPerUser;
 	}
 
 	/**
@@ -69,40 +49,37 @@ class SubscriptionManager extends AbstractMapper {
 			$this->delete( [ $oldest->getToken() ], $centralId );
 		}
 		$topicId = $topic ? $this->pushTopicStore->acquireId( $topic ) : null;
-		$this->dbw->insert(
-			'echo_push_subscription',
-			[
+		$this->dbw->newInsertQueryBuilder()
+			->insertInto( 'echo_push_subscription' )
+			->ignore()
+			->row( [
 				'eps_user' => $centralId,
 				'eps_provider' => $this->pushProviderStore->acquireId( $provider ),
 				'eps_token' => $token,
 				'eps_token_sha256' => hash( 'sha256', $token ),
 				'eps_data' => null,
 				'eps_topic' => $topicId,
-				'eps_updated' => $this->dbw->timestamp()
-			],
-			__METHOD__,
-			[ 'IGNORE' ]
-		);
+				'eps_updated' => $this->dbw->timestamp(),
+			] )
+			->caller( __METHOD__ )
+			->execute();
 		return (bool)$this->dbw->affectedRows();
 	}
 
 	/**
 	 * Get full data for all registered subscriptions for a user (by central ID).
 	 * @param int $centralId
-	 * @return array array of Subscription objects
+	 * @return Subscription[]
 	 */
-	public function getSubscriptionsForUser( int $centralId ) {
-		$res = $this->dbr->select(
-			[ 'echo_push_subscription', 'echo_push_provider', 'echo_push_topic' ],
-			'*',
-			[ 'eps_user' => $centralId ],
-			__METHOD__,
-			[],
-			[
-				'echo_push_provider' => [ 'INNER JOIN', [ 'eps_provider = epp_id' ] ],
-				'echo_push_topic' => [ 'LEFT JOIN', [ 'eps_topic = ept_id' ] ],
-			]
-		);
+	public function getSubscriptionsForUser( int $centralId ): array {
+		$res = $this->dbr->newSelectQueryBuilder()
+			->select( '*' )
+			->from( 'echo_push_subscription' )
+			->join( 'echo_push_provider', null, 'eps_provider = epp_id' )
+			->leftJoin( 'echo_push_topic', null, 'eps_topic = ept_id' )
+			->where( [ 'eps_user' => $centralId ] )
+			->caller( __METHOD__ )
+			->fetchResultSet();
 		$result = [];
 		foreach ( $res as $row ) {
 			$result[] = Subscription::newFromRow( $row );
@@ -118,16 +95,16 @@ class SubscriptionManager extends AbstractMapper {
 	 * @return int number of rows deleted
 	 * @throws DBError
 	 */
-	public function delete( array $tokens, int $centralId = null ): int {
+	public function delete( array $tokens, ?int $centralId = null ): int {
 		$cond = [ 'eps_token' => $tokens ];
 		if ( $centralId ) {
 			$cond['eps_user'] = $centralId;
 		}
-		$this->dbw->delete(
-			'echo_push_subscription',
-			$cond,
-			__METHOD__
-		);
+		$this->dbw->newDeleteQueryBuilder()
+			->deleteFrom( 'echo_push_subscription' )
+			->where( $cond )
+			->caller( __METHOD__ )
+			->execute();
 		return $this->dbw->affectedRows();
 	}
 

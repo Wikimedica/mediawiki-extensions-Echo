@@ -1,62 +1,35 @@
-'use strict';
+import assert from 'node:assert';
+import EchoPage from '../pageobjects/echo.page.js';
+import UserLoginPage from 'wdio-mediawiki/LoginPage';
 
-const assert = require( 'assert' ),
-	EchoPage = require( '../pageobjects/echo.page' ),
-	UserLoginPage = require( 'wdio-mediawiki/LoginPage' ),
-	Util = require( 'wdio-mediawiki/Util' ),
-	Api = require( 'wdio-mediawiki/Api' );
-
-describe( 'Echo', function () {
-	let bot;
+describe( 'Echo', () => {
 
 	before( async () => {
-		bot = await Api.bot();
+		await UserLoginPage.login( browser.options.capabilities[ 'mw:user' ], browser.options.capabilities[ 'mw:pwd' ] );
 	} );
 
-	it( 'alerts and notices are visible after logging in @daily', async function () {
+	it( 'alerts and notices are visible after logging in @daily', async () => {
 
-		await UserLoginPage.login( browser.config.mwUser, browser.config.mwPwd );
-
-		assert( EchoPage.alerts.isExisting() );
-		assert( EchoPage.notices.isExisting() );
+		assert( await EchoPage.alerts.isExisting() );
+		assert( await EchoPage.notices.isExisting() );
 
 	} );
 
-	it( 'flyout for alert appears when clicked @daily', async function () {
+	it( 'flyout for alert appears when clicked @daily', async () => {
 
-		await UserLoginPage.login( browser.config.mwUser, browser.config.mwPwd );
 		await EchoPage.alerts.click();
-		EchoPage.alertsFlyout.waitForDisplayed();
+		await EchoPage.alertsFlyout.waitForDisplayed();
 
-		assert( EchoPage.alertsFlyout.isExisting() );
-
-	} );
-
-	it( 'flyout for notices appears when clicked @daily', async function () {
-
-		await UserLoginPage.login( browser.config.mwUser, browser.config.mwPwd );
-		await EchoPage.notices.click();
-		EchoPage.noticesFlyout.waitForDisplayed();
-
-		assert( EchoPage.noticesFlyout.isExisting() );
+		assert( await EchoPage.alertsFlyout.isExisting() );
 
 	} );
 
-	it.skip( 'checks for welcome message after signup', async function () {
-
-		const username = Util.getTestString( 'NewUser-' );
-		const password = Util.getTestString();
-
-		await Api.createAccount( bot, username, password );
-
-		await UserLoginPage.login( username, password );
+	it( 'flyout for notices appears when clicked @daily', async () => {
 
 		await EchoPage.notices.click();
+		await EchoPage.noticesFlyout.waitForDisplayed();
 
-		await EchoPage.alertMessage.waitForDisplayed();
-		const regexp = /Welcome to .*, .*! We're glad you're here./;
-		assert( regexp.test( await EchoPage.alertMessage.getText() ) );
+		assert( await EchoPage.noticesFlyout.isExisting() );
 
 	} );
-
 } );

@@ -2,10 +2,10 @@
 
 namespace MediaWiki\Extension\Notifications\Special;
 
-use FormSpecialPage;
-use HTMLForm;
-use MWEchoNotifUser;
-use SpecialPage;
+use MediaWiki\Extension\Notifications\NotifUser;
+use MediaWiki\HTMLForm\HTMLForm;
+use MediaWiki\SpecialPage\FormSpecialPage;
+use MediaWiki\SpecialPage\SpecialPage;
 
 /**
  * Form for marking notifications as read by ID.
@@ -20,24 +20,28 @@ class SpecialNotificationsMarkRead extends FormSpecialPage {
 		parent::__construct( 'NotificationsMarkRead' );
 	}
 
+	/** @inheritDoc */
 	public function doesWrites() {
 		return true;
 	}
 
+	/** @inheritDoc */
 	public function execute( $par ) {
+		// Redirect to login page and inform user of the need to login
+		$this->requireLogin( 'echo-notification-loginrequired' );
+
 		parent::execute( $par );
 
 		$out = $this->getOutput();
-		$out->setPageTitle( $this->msg( 'echo-specialpage-markasread' )->text() );
-
-		// Redirect to login page and inform user of the need to login
-		$this->requireLogin( 'echo-notification-loginrequired' );
+		$out->setPageTitleMsg( $this->msg( 'echo-specialpage-markasread' ) );
 	}
 
+	/** @inheritDoc */
 	public function isListed() {
 		return false;
 	}
 
+	/** @inheritDoc */
 	public function getDisplayFormat() {
 		return 'ooui';
 	}
@@ -54,7 +58,7 @@ class SpecialNotificationsMarkRead extends FormSpecialPage {
 				'default' => $this->par,
 				'filter-callback' => static function ( $value, $alldata ) {
 					// Allow for a single value or a set of values
-					return explode( ',', $value );
+					return explode( ',', $value ?? '' );
 				},
 				'validation-callback' => function ( $value, $alldata ) {
 					if ( $value === [ 'ALL' ] ) {
@@ -69,8 +73,8 @@ class SpecialNotificationsMarkRead extends FormSpecialPage {
 						}
 					}
 					return true;
-				}
-			]
+				},
+			],
 		];
 	}
 
@@ -123,7 +127,6 @@ class SpecialNotificationsMarkRead extends FormSpecialPage {
 	 *
 	 * This is only called when the form is actually visited directly, which is not the
 	 *   main intended use.
-	 * @param HTMLForm $form
 	 */
 	protected function alterForm( HTMLForm $form ) {
 		$form->setSubmitText( $this->msg( 'echo-notification-markasread' )->text() );
@@ -135,7 +138,7 @@ class SpecialNotificationsMarkRead extends FormSpecialPage {
 	 * @return bool
 	 */
 	public function onSubmit( array $data ) {
-		$notifUser = MWEchoNotifUser::newFromUser( $this->getUser() );
+		$notifUser = NotifUser::newFromUser( $this->getUser() );
 
 		// Allow for all IDs
 		if ( $data['id'] === [ 'ALL' ] ) {

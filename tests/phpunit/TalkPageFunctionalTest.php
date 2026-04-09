@@ -1,26 +1,33 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test;
+
 use MediaWiki\Extension\Notifications\Model\Event;
+use MediaWiki\Tests\Api\ApiTestCase;
 
 /**
  * @group Echo
  * @group Database
  * @group medium
  */
-class EchoTalkPageFunctionalTest extends ApiTestCase {
+class TalkPageFunctionalTest extends ApiTestCase {
 
-	protected function setUp(): void {
-		parent::setUp();
-		$this->db->delete( 'echo_event', '*' );
+	protected function tearDown(): void {
+		Event::$alwaysInsert = false;
+		parent::tearDown();
 	}
 
 	/**
 	 * Creates and updates a user talk page a few times to ensure proper events are
-	 * created. The user performing the edits is self::$users['sysop'].
-	 * @covers \EchoDiscussionParser
+	 * created.
+	 * @covers \MediaWiki\Extension\Notifications\DiscussionParser
 	 */
 	public function testAddCommentsToTalkPage() {
-		$talkPage = self::$users['uploader']->getUser()->getName();
+		Event::$alwaysInsert = true;
+
+		$editor = $this->getTestSysop()->getUser();
+		$talkTitle = $this->getTestSysop()->getUser()->getTalkPage();
+		$talkPage = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $talkTitle );
 
 		$expectedMessageCount = 0;
 		$this->assertCount( $expectedMessageCount, $this->fetchAllEvents() );
@@ -33,7 +40,7 @@ class EchoTalkPageFunctionalTest extends ApiTestCase {
 			$content,
 			'',
 			NS_USER_TALK,
-			self::$users['sysop']->getUser()
+			$editor
 		);
 
 		// Ensure the proper event was created
@@ -51,7 +58,7 @@ class EchoTalkPageFunctionalTest extends ApiTestCase {
 			$content,
 			'',
 			NS_USER_TALK,
-			self::$users['sysop']->getUser()
+			$editor
 		);
 
 		// Ensure another event was created
@@ -69,7 +76,7 @@ class EchoTalkPageFunctionalTest extends ApiTestCase {
 			$content,
 			'',
 			NS_USER_TALK,
-			self::$users['sysop']->getUser()
+			$editor
 		);
 
 		// Ensure this event has the new section title
@@ -82,7 +89,8 @@ class EchoTalkPageFunctionalTest extends ApiTestCase {
 
 	protected function assertEventSectionTitle( $sectionTitle, $row ) {
 		$this->assertNotNull( $row->event_extra, 'Event must contain extra data.' );
-		$extra = unserialize( $row->event_extra );
+
+		$extra = $this->getServiceContainer()->getJsonCodec()->deserialize( $row->event_extra );
 		$this->assertArrayHasKey( 'section-title', $extra, 'Extra data must include a section-title key.' );
 		$this->assertEquals( $sectionTitle, $extra['section-title'], 'Detected section title must match' );
 	}
@@ -91,9 +99,15 @@ class EchoTalkPageFunctionalTest extends ApiTestCase {
 	 * @return \stdClass[] All talk page edit events in db sorted from oldest to newest
 	 */
 	protected function fetchAllEvents() {
-		$res = $this->db->select( 'echo_event', Event::selectFields(), [
+		$res = $this->getDb()->newSelectQueryBuilder()
+			->select( Event::selectFields() )
+			->from( 'echo_event' )
+			->where( [
 				'event_type' => 'edit-user-talk',
-			], __METHOD__, [ 'ORDER BY' => 'event_id ASC' ] );
+			] )
+			->orderBy( 'event_id' )
+			->caller( __METHOD__ )
+			->fetchResultSet();
 
 		return iterator_to_array( $res );
 	}

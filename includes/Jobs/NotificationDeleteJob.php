@@ -2,12 +2,12 @@
 
 namespace MediaWiki\Extension\Notifications\Jobs;
 
-use Job;
 use MediaWiki\Extension\Notifications\Mapper\NotificationMapper;
-use MediaWiki\MediaWikiServices;
-use MWEchoNotifUser;
-use Title;
-use User;
+use MediaWiki\Extension\Notifications\NotifUser;
+use MediaWiki\JobQueue\Job;
+use MediaWiki\JobQueue\JobQueueGroup;
+use MediaWiki\Title\Title;
+use MediaWiki\User\User;
 
 /**
  * This job is created when sending notifications to the target users.  The purpose
@@ -21,12 +21,11 @@ use User;
  * queued for them.
  */
 class NotificationDeleteJob extends Job {
-
-	/**
-	 * @param Title $title
-	 * @param array $params
-	 */
-	public function __construct( Title $title, array $params ) {
+	public function __construct(
+		Title $title,
+		array $params,
+		private readonly JobQueueGroup $jobQueueGroup,
+	) {
 		parent::__construct( 'EchoNotificationDeleteJob', $title, $params );
 	}
 
@@ -40,16 +39,20 @@ class NotificationDeleteJob extends Job {
 			// If there are multiple users, queue a single job for each one
 			$jobs = [];
 			foreach ( $this->params['userIds'] as $userId ) {
-				$jobs[] = new NotificationDeleteJob( $this->title, [ 'userIds' => [ $userId ] ] );
+				$jobs[] = new NotificationDeleteJob(
+					$this->title,
+					[ 'userIds' => [ $userId ] ],
+					$this->jobQueueGroup
+				);
 			}
-			MediaWikiServices::getInstance()->getJobQueueGroup()->push( $jobs );
+			$this->jobQueueGroup->push( $jobs );
 
 			return true;
 		}
 
 		$notifMapper = new NotificationMapper();
 
-		// Back-compat for older jobs which used array( $userId => $userId );
+		// Back-compat for older jobs which used [ $userId => $userId ];
 		$userIds = array_values( $this->params['userIds'] );
 		$userId = $userIds[0];
 		$user = User::newFromId( $userId );
@@ -58,7 +61,7 @@ class NotificationDeleteJob extends Job {
 			$notifMapper->deleteByUserEventOffset(
 				$user, $notif->getEvent()->getId()
 			);
-			$notifUser = MWEchoNotifUser::newFromUser( $user );
+			$notifUser = NotifUser::newFromUser( $user );
 			$notifUser->resetNotificationCount();
 		}
 

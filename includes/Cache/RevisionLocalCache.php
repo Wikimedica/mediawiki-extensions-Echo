@@ -2,46 +2,34 @@
 
 namespace MediaWiki\Extension\Notifications\Cache;
 
-use MediaWiki\MediaWikiServices;
+use MediaWiki\Revision\RevisionStore;
+use Wikimedia\Rdbms\IConnectionProvider;
 
 /**
  * Cache class that maps revision id to RevisionStore object
+ * @xxx Like TitleLocalCache, this class shouldn't need to exist.
  */
 class RevisionLocalCache extends LocalCache {
-
-	/**
-	 * @var RevisionLocalCache
-	 */
-	private static $instance;
-
-	/**
-	 * @return RevisionLocalCache
-	 */
-	public static function create() {
-		if ( !self::$instance ) {
-			self::$instance = new RevisionLocalCache();
-		}
-
-		return self::$instance;
+	public function __construct(
+		private readonly IConnectionProvider $dbProvider,
+		private readonly RevisionStore $revisionStore,
+	) {
+		parent::__construct();
 	}
 
 	/**
 	 * @inheritDoc
 	 */
 	protected function resolve( array $lookups ) {
-		$store = MediaWikiServices::getInstance()->getRevisionStore();
-		$dbr = wfGetDB( DB_REPLICA );
-		$revQuery = $store->getQueryInfo( [ 'page', 'user' ] );
-		$res = $dbr->select(
-			$revQuery['tables'],
-			$revQuery['fields'],
-			[ 'rev_id' => $lookups ],
-			__METHOD__,
-			[],
-			$revQuery['joins']
-		);
+		$dbr = $this->dbProvider->getReplicaDatabase();
+		$revQuery = $this->revisionStore->getQueryInfo( [ 'page', 'user' ] );
+		$res = $dbr->newSelectQueryBuilder()
+			->queryInfo( $revQuery )
+			->where( [ 'rev_id' => $lookups ] )
+			->caller( __METHOD__ )
+			->fetchResultSet();
 		foreach ( $res as $row ) {
-			yield $row->rev_id => $store->newRevisionFromRow( $row );
+			yield $row->rev_id => $this->revisionStore->newRevisionFromRow( $row );
 		}
 	}
 }

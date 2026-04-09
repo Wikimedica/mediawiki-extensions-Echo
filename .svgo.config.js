@@ -1,6 +1,6 @@
 /**
  * SVGO Configuration
- * Compatible to v2.4.0+
+ * Compatible to v3.0.0+
  * Recommended options from:
  * https://www.mediawiki.org/wiki/Manual:Coding_conventions/SVG#Exemplified_safe_configuration
  */
@@ -14,7 +14,7 @@ module.exports = {
 			name: 'preset-default',
 			params: {
 				overrides: {
-					cleanupIDs: false,
+					cleanupIds: false,
 					removeDesc: false,
 					removeTitle: false,
 					removeViewBox: false,
@@ -23,21 +23,21 @@ module.exports = {
 					// consequently, MediaWiki's CSSMin CSS minifier. libmagic's default database
 					// currently requires that SVGs contain an XML declaration:
 					// https://github.com/threatstack/libmagic/blob/master/magic/Magdir/sgml#L5
-					removeXMLProcInst: false
-				}
-			}
+					removeXMLProcInst: false,
+				},
+			},
 		},
 		'removeRasterImages',
-		'sortAttrs'
+		'sortAttrs',
 	],
 	// Set whitespace according to Wikimedia Coding Conventions.
-	// @see https://github.com/svg/svgo/blob/main/lib/svgo/coa.js#L194 for more config options
+	// @see https://github.com/svg/svgo/blob/main/lib/stringifier.js#L39 for available options.
 	js2svg: {
 		eol: 'lf',
 		finalNewline: true,
 		// Configure the indent to tabs (default 4 spaces) used by `--pretty` here.
 		indent: '\t',
-		pretty: true
+		pretty: true,
 	},
-	multipass: true
+	multipass: true,
 };

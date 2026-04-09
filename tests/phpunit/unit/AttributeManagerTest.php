@@ -1,28 +1,34 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test\Unit;
+
+use MediaWiki\Extension\Notifications\AttributeManager;
+use MediaWiki\Extension\Notifications\Model\Event;
+use MediaWiki\Extension\Notifications\UserLocator;
+use MediaWiki\User\Options\UserOptionsLookup;
 use MediaWiki\User\UserGroupManager;
 use MediaWiki\User\UserIdentity;
 use MediaWiki\User\UserIdentityValue;
-use MediaWiki\User\UserOptionsLookup;
+use MediaWikiUnitTestCase;
 
 /**
- * @covers \EchoAttributeManager
+ * @covers \MediaWiki\Extension\Notifications\AttributeManager
  */
-class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
+class AttributeManagerTest extends MediaWikiUnitTestCase {
 
 	private function getAttributeManager(
 		array $notifications,
 		array $categories = [],
 		array $defaultNotifyTypeAvailability = [],
 		array $notifyTypeAvailabilityByCategory = []
-	): EchoAttributeManager {
+	): AttributeManager {
 		$userGroupManager = $this->createNoOpMock( UserGroupManager::class, [ 'getUserGroups' ] );
 		$userGroupManager->method( 'getUserGroups' )->willReturn( [ 'echo_group' ] );
 
 		$userOptionsLookup = $this->createNoOpMock( UserOptionsLookup::class, [ 'getOption' ] );
 		$userOptionsLookup->method( 'getOption' )->willReturn( true );
 
-		return new EchoAttributeManager(
+		return new AttributeManager(
 			$notifications,
 			$categories,
 			$defaultNotifyTypeAvailability,
@@ -32,14 +38,16 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 		);
 	}
 
-	/**
-	 * @return UserIdentity
-	 */
 	protected function getUser(): UserIdentity {
 		return new UserIdentityValue( 1, 'ExampleUserName' );
 	}
 
 	public static function getUserLocatorsProvider() {
+		$defaultLocator = [
+			[ UserLocator::class, 'locateFromEventExtra' ],
+			[ Event::RECIPIENTS_IDX ],
+		];
+
 		return [
 			[
 				'No errors when requesting unknown type',
@@ -50,20 +58,30 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 				// notification configuration
 				[],
 			],
-
+			[
+				"When locator not specified, returns default, eg `recipients` key from extra array",
+				// expected result
+				[ $defaultLocator ],
+				// event type
+				'test-event',
+				// notification configuration
+				[
+					'test-event' => [],
+				],
+			],
 			[
 				'Returns selected notification configuration',
 				// expected result
-				[ 'woot!' ],
+				[ 'woot!', $defaultLocator ],
 				// event type
 				'magic',
 				// notification configuration
 				[
 					'foo' => [
-						EchoAttributeManager::ATTR_LOCATORS => [ 'frown' ],
+						AttributeManager::ATTR_LOCATORS => [ 'frown' ],
 					],
 					'magic' => [
-						EchoAttributeManager::ATTR_LOCATORS => [ 'woot!' ],
+						AttributeManager::ATTR_LOCATORS => [ 'woot!' ],
 					],
 				],
 			],
@@ -71,13 +89,13 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 			[
 				'Accepts user-locators as string and returns array',
 				// expected result
-				[ 'sagen' ],
+				[ 'sagen', $defaultLocator ],
 				// event type
 				'challah',
 				// notification configuration
 				[
 					'challah' => [
-						EchoAttributeManager::ATTR_LOCATORS => 'sagen',
+						AttributeManager::ATTR_LOCATORS => 'sagen',
 					],
 				],
 			],
@@ -90,20 +108,20 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 	public function testGetUserLocators( $message, $expect, $type, $notifications ) {
 		$manager = $this->getAttributeManager( $notifications );
 
-		$result = $manager->getUserCallable( $type, EchoAttributeManager::ATTR_LOCATORS );
+		$result = $manager->getUserCallable( $type, AttributeManager::ATTR_LOCATORS );
 		$this->assertEquals( $expect, $result, $message );
 	}
 
 	public function testGetCategoryEligibility() {
 		$notif = [
 			'event_one' => [
-				'category' => 'category_one'
+				'category' => 'category_one',
 			],
 		];
 		$category = [
 			'category_one' => [
-				'priority' => 10
-			]
+				'priority' => 10,
+			],
 		];
 		$manager = $this->getAttributeManager( $notif, $category );
 		$this->assertTrue( $manager->getCategoryEligibility( $this->getUser(), 'category_one' ) );
@@ -111,9 +129,9 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 			'category_one' => [
 				'priority' => 10,
 				'usergroups' => [
-					'sysop'
-				]
-			]
+					'sysop',
+				],
+			],
 		];
 		$manager = $this->getAttributeManager( $notif, $category );
 		$this->assertFalse( $manager->getCategoryEligibility( $this->getUser(), 'category_one' ) );
@@ -122,13 +140,13 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 	public function testGetNotificationCategory() {
 		$notif = [
 			'event_one' => [
-				'category' => 'category_one'
+				'category' => 'category_one',
 			],
 		];
 		$category = [
 			'category_one' => [
-				'priority' => 10
-			]
+				'priority' => 10,
+			],
 		];
 		$manager = $this->getAttributeManager( $notif, $category );
 		$this->assertEquals( 'category_one', $manager->getNotificationCategory( 'event_one' ) );
@@ -138,13 +156,13 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 
 		$notif = [
 			'event_one' => [
-				'category' => 'category_two'
+				'category' => 'category_two',
 			],
 		];
 		$category = [
 			'category_one' => [
-				'priority' => 10
-			]
+				'priority' => 10,
+			],
 		];
 		$manager = $this->getAttributeManager( $notif, $category );
 		$this->assertEquals( 'other', $manager->getNotificationCategory( 'event_one' ) );
@@ -153,20 +171,20 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 	public function testGetCategoryPriority() {
 		$notif = [
 			'event_one' => [
-				'category' => 'category_two'
+				'category' => 'category_two',
 			],
 		];
 		$category = [
 			'category_one' => [
-				'priority' => 6
+				'priority' => 6,
 			],
 			'category_two' => [
-				'priority' => 100
+				'priority' => 100,
 			],
 			'category_three' => [
-				'priority' => -10
+				'priority' => -10,
 			],
-			'category_four' => []
+			'category_four' => [],
 		];
 		$manager = $this->getAttributeManager( $notif, $category );
 		$this->assertSame( 6, $manager->getCategoryPriority( 'category_one' ) );
@@ -178,29 +196,29 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 	public function testGetNotificationPriority() {
 		$notif = [
 			'event_one' => [
-				'category' => 'category_one'
+				'category' => 'category_one',
 			],
 			'event_two' => [
-				'category' => 'category_two'
+				'category' => 'category_two',
 			],
 			'event_three' => [
-				'category' => 'category_three'
+				'category' => 'category_three',
 			],
 			'event_four' => [
-				'category' => 'category_four'
-			]
+				'category' => 'category_four',
+			],
 		];
 		$category = [
 			'category_one' => [
-				'priority' => 6
+				'priority' => 6,
 			],
 			'category_two' => [
-				'priority' => 100
+				'priority' => 100,
 			],
 			'category_three' => [
-				'priority' => -10
+				'priority' => -10,
 			],
-			'category_four' => []
+			'category_four' => [],
 		];
 		$manager = $this->getAttributeManager( $notif, $category );
 		$this->assertSame( 6, $manager->getNotificationPriority( 'event_one' ) );
@@ -262,37 +280,37 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 	public function testGetUserEnabledEvents() {
 		$notif = [
 			'event_one' => [
-				'category' => 'category_one'
+				'category' => 'category_one',
 			],
 			'event_two' => [
-				'category' => 'category_two'
+				'category' => 'category_two',
 			],
 			'event_three' => [
-				'category' => 'category_three'
+				'category' => 'category_three',
 			],
 			'event_four' => [
-				'category' => 'category_four'
-			]
+				'category' => 'category_four',
+			],
 		];
 		$category = [
 			'category_one' => [
 				'priority' => 10,
 				'usergroups' => [
-					'sysop'
-				]
+					'sysop',
+				],
 			],
 			'category_two' => [
 				'priority' => 10,
 				'usergroups' => [
-					'echo_group'
-				]
+					'echo_group',
+				],
 			],
 			'category_three' => [
 				'priority' => 10,
 			],
 			'category_four' => [
 				'priority' => 10,
-			]
+			],
 		];
 		$defaultNotifyTypeAvailability = [
 			'web' => true,
@@ -302,7 +320,7 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 			'category_three' => [
 				'web' => false,
 				'email' => true,
-			]
+			],
 		];
 		$manager = $this->getAttributeManager(
 			$notif,
@@ -323,22 +341,22 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 	public function testGetUserEnabledEventsBySections() {
 		$notif = [
 			'event_one' => [
-				'category' => 'category_one'
+				'category' => 'category_one',
 			],
 			'event_two' => [
 				'category' => 'category_two',
-				'section' => 'message'
+				'section' => 'message',
 			],
 			'event_three' => [
 				'category' => 'category_three',
-				'section' => 'alert'
+				'section' => 'alert',
 			],
 			'event_four' => [
 				'category' => 'category_three',
 			],
 			'event_five' => [
-				'category' => 'category_five'
-			]
+				'category' => 'category_five',
+			],
 		];
 		$category = [
 			'category_one' => [
@@ -348,11 +366,11 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 				'priority' => 10,
 			],
 			'category_three' => [
-				'priority' => 10
+				'priority' => 10,
 			],
 			'category_five' => [
-				'priority' => 10
-			]
+				'priority' => 10,
+			],
 		];
 		$defaultNotifyTypeAvailability = [
 			'web' => true,
@@ -362,7 +380,7 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 			'category_five' => [
 				'web' => false,
 				'email' => true,
-			]
+			],
 		];
 		$manager = $this->getAttributeManager(
 			$notif,
@@ -433,8 +451,8 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 					'event_five' => [
 						'category' => 'category_one',
 					],
-				]
-			]
+				],
+			],
 		];
 	}
 
@@ -460,7 +478,7 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 				'category_one',
 				'web',
 				[ 'web' => true, 'email' => true ],
-				[]
+				[],
 			],
 			[
 				'Fallback to default for single type',
@@ -472,7 +490,7 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 					'category_two' => [
 						'web' => true,
 					],
-				]
+				],
 			],
 			[
 				'Use override',
@@ -518,7 +536,7 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 				[
 					'category_one' => [
 						'no-dismiss' => [ 'all' ],
-					]
+					],
 				],
 				'category_one',
 				'web',
@@ -529,7 +547,7 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 				[
 					'category_two' => [
 						'no-dismiss' => [ 'email' ],
-					]
+					],
 				],
 				'category_two',
 				'email',
@@ -540,7 +558,7 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 				[
 					'category_three' => [
 						'no-dismiss' => [ 'web' ],
-					]
+					],
 				],
 				'category_three',
 				'email',
@@ -563,7 +581,7 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 		$this->assertEquals( $expected, $actual, $message );
 	}
 
-	public function getNotificationSectionProvider() {
+	public static function getNotificationSectionProvider() {
 		yield [ 'event_one', 'alert' ];
 		yield [ 'event_two', 'message' ];
 		yield [ 'event_three', 'alert' ];
@@ -587,7 +605,7 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 		$this->assertSame( $expected, $actual );
 	}
 
-	public function isBundleExpandableProvider() {
+	public static function isBundleExpandableProvider() {
 		yield [ 'event_one', false ];
 		yield [ 'event_two', false ];
 		yield [ 'event_three', false ];
@@ -603,22 +621,22 @@ class EchoAttributeManagerTest extends MediaWikiUnitTestCase {
 			'event_one' => [],
 			'event_two' => [
 				'bundle' => [
-					'web' => true
-				]
+					'web' => true,
+				],
 			],
 			'event_three' => [
 				'bundle' => [
 					'web' => true,
 					'email' => false,
-					'expandable' => false
-				]
+					'expandable' => false,
+				],
 			],
 			'event_four' => [
 				'bundle' => [
 					'web' => true,
 					'email' => true,
-					'expandable' => true
-				]
+					'expandable' => true,
+				],
 			],
 		] );
 		$actual = $am->isBundleExpandable( $type );

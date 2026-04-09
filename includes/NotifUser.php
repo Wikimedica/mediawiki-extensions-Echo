@@ -1,52 +1,31 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications;
+
+use InvalidArgumentException;
 use MediaWiki\Extension\Notifications\Gateway\UserNotificationGateway;
 use MediaWiki\Extension\Notifications\Mapper\NotificationMapper;
 use MediaWiki\Extension\Notifications\Mapper\TargetPageMapper;
 use MediaWiki\Extension\Notifications\Model\Notification;
 use MediaWiki\MediaWikiServices;
+use MediaWiki\Request\WebRequest;
+use MediaWiki\User\CentralId\CentralIdLookup;
+use MediaWiki\User\Options\UserOptionsLookup;
 use MediaWiki\User\UserFactory;
 use MediaWiki\User\UserIdentity;
-use MediaWiki\User\UserOptionsLookup;
+use MediaWiki\Utils\MWTimestamp;
+use MediaWiki\WikiMap\WikiMap;
+use Wikimedia\ObjectCache\WANObjectCache;
 use Wikimedia\Rdbms\Database;
+use Wikimedia\Rdbms\ReadOnlyMode;
 
 /**
  * Entity that represents a notification target user
  */
-class MWEchoNotifUser {
+class NotifUser {
 
 	/**
-	 * Notification target user
-	 * @var UserIdentity
-	 */
-	private $mUser;
-
-	/**
-	 * Object cache
-	 * @var WANObjectCache
-	 */
-	private $cache;
-
-	/**
-	 * Database access gateway
-	 * @var UserNotificationGateway
-	 */
-	private $userNotifGateway;
-
-	/**
-	 * Notification mapper
-	 * @var NotificationMapper
-	 */
-	private $notifMapper;
-
-	/**
-	 * Target page mapper
-	 * @var TargetPageMapper
-	 */
-	private $targetPageMapper;
-
-	/**
-	 * @var EchoForeignNotifications|null
+	 * @var ForeignNotifications|null
 	 */
 	private $foreignNotifications;
 
@@ -59,21 +38,6 @@ class MWEchoNotifUser {
 	 * @var array[]|null
 	 */
 	private $globalCountsAndTimestamps;
-
-	/**
-	 * @var UserOptionsLookup
-	 */
-	private $userOptionsLookup;
-
-	/**
-	 * @var UserFactory
-	 */
-	private $userFactory;
-
-	/**
-	 * @var ReadOnlyMode
-	 */
-	private $readOnlyMode;
 
 	// The max notification count shown in badge
 
@@ -91,52 +55,43 @@ class MWEchoNotifUser {
 	/**
 	 * Usually client code doesn't need to initialize the object directly
 	 * because it could be obtained from factory method newFromUser()
-	 * @param UserIdentity $user
-	 * @param WANObjectCache $cache
-	 * @param UserNotificationGateway $userNotifGateway
-	 * @param NotificationMapper $notifMapper
-	 * @param TargetPageMapper $targetPageMapper
+	 * @param UserIdentity $user Notification target user
+	 * @param WANObjectCache $cache Object cache
+	 * @param UserNotificationGateway $userNotifGateway Database access gateway
+	 * @param NotificationMapper $notifMapper Notification mapper
+	 * @param TargetPageMapper $targetPageMapper Target page mapper
 	 * @param UserOptionsLookup $userOptionsLookup
 	 * @param UserFactory $userFactory
 	 * @param ReadOnlyMode $readOnlyMode
 	 */
 	public function __construct(
-		UserIdentity $user,
-		WANObjectCache $cache,
-		UserNotificationGateway $userNotifGateway,
-		NotificationMapper $notifMapper,
-		TargetPageMapper $targetPageMapper,
-		UserOptionsLookup $userOptionsLookup,
-		UserFactory $userFactory,
-		ReadOnlyMode $readOnlyMode
+		private readonly UserIdentity $user,
+		private readonly WANObjectCache $cache,
+		private readonly UserNotificationGateway $userNotifGateway,
+		private readonly NotificationMapper $notifMapper,
+		private readonly TargetPageMapper $targetPageMapper,
+		private readonly UserOptionsLookup $userOptionsLookup,
+		private readonly UserFactory $userFactory,
+		private readonly ReadOnlyMode $readOnlyMode,
 	) {
-		$this->mUser = $user;
-		$this->userNotifGateway = $userNotifGateway;
-		$this->cache = $cache;
-		$this->notifMapper = $notifMapper;
-		$this->targetPageMapper = $targetPageMapper;
-		$this->userOptionsLookup = $userOptionsLookup;
-		$this->userFactory = $userFactory;
-		$this->readOnlyMode = $readOnlyMode;
 	}
 
 	/**
-	 * Factory method
+	 * Factory method. The caller should make sure that the user is registered.
 	 * @param UserIdentity $user
-	 * @throws MWException
-	 * @return MWEchoNotifUser
+	 * @return NotifUser
 	 */
 	public static function newFromUser( UserIdentity $user ) {
 		if ( !$user->isRegistered() ) {
-			throw new MWException( 'User must be logged in to view notification!' );
+			throw new InvalidArgumentException( 'User must be logged in to view notification!' );
 		}
 		$services = MediaWikiServices::getInstance();
-		return new MWEchoNotifUser(
+		return new NotifUser(
 			$user,
 			$services->getMainWANObjectCache(),
 			new UserNotificationGateway(
 				$user,
-				MWEchoDbFactory::newFromDefault(),
+				DbFactory::newFromDefault(),
 				$services->getMainConfig()
 			),
 			new NotificationMapper(),
@@ -164,7 +119,7 @@ class MWEchoNotifUser {
 	 * @return int
 	 */
 	public function getMessageCount() {
-		return $this->getNotificationCount( EchoAttributeManager::MESSAGE );
+		return $this->getNotificationCount( AttributeManager::MESSAGE );
 	}
 
 	/**
@@ -173,7 +128,7 @@ class MWEchoNotifUser {
 	 * @return int
 	 */
 	public function getAlertCount() {
-		return $this->getNotificationCount( EchoAttributeManager::ALERT );
+		return $this->getNotificationCount( AttributeManager::ALERT );
 	}
 
 	/**
@@ -183,13 +138,13 @@ class MWEchoNotifUser {
 	 * @param string $section Notification section
 	 * @return int
 	 */
-	public function getLocalNotificationCount( $section = EchoAttributeManager::ALL ) {
+	public function getLocalNotificationCount( $section = AttributeManager::ALL ) {
 		return $this->getNotificationCount( $section, false );
 	}
 
 	/**
 	 * Retrieves number of unread notifications that a user has, would return
-	 * MWEchoNotifUser::MAX_BADGE_COUNT + 1 at most.
+	 * NotifUser::MAX_BADGE_COUNT + 1 at most.
 	 *
 	 * If $wgEchoCrossWikiNotifications is disabled, the $global parameter is ignored.
 	 *
@@ -198,28 +153,15 @@ class MWEchoNotifUser {
 	 *   If set to 'preference', uses the user's preference.
 	 * @return int
 	 */
-	public function getNotificationCount( $section = EchoAttributeManager::ALL, $global = 'preference' ) {
-		if ( !$this->mUser->isRegistered() ) {
+	public function getNotificationCount( $section = AttributeManager::ALL, $global = 'preference' ) {
+		if ( !$this->user->isRegistered() ) {
 			return 0;
 		}
 
-		global $wgEchoCrossWikiNotifications;
-		if ( !$wgEchoCrossWikiNotifications ) {
-			// Ignore the $global parameter
-			$global = false;
-		}
-
-		if ( $global === 'preference' ) {
-			$global = $this->getForeignNotifications()->isEnabledByUser();
-		}
-
-		$data = $this->getCountsAndTimestamps( $global );
-		if ( $global && $data['global'] === null ) {
-			// No global user exists, no data. Use only local count
-			$global = false;
-		}
-		$count = $data[$global ? 'global' : 'local'][$section]['count'];
-		return (int)$count;
+		$data = $this->getCountsAndTimestamps( $this->resolveGlobalParam( $global ) );
+		// No global user exists, no data. Use only local count
+		$data = $data['global'] ?? $data['local'];
+		return (int)$data[$section]['count'];
 	}
 
 	/**
@@ -228,7 +170,7 @@ class MWEchoNotifUser {
 	 * @return bool|MWTimestamp Timestamp of latest unread alert, or false if there are no unread alerts.
 	 */
 	public function getLastUnreadAlertTime() {
-		return $this->getLastUnreadNotificationTime( EchoAttributeManager::ALERT );
+		return $this->getLastUnreadNotificationTime( AttributeManager::ALERT );
 	}
 
 	/**
@@ -237,7 +179,7 @@ class MWEchoNotifUser {
 	 * @return bool|MWTimestamp
 	 */
 	public function getLastUnreadMessageTime() {
-		return $this->getLastUnreadNotificationTime( EchoAttributeManager::MESSAGE );
+		return $this->getLastUnreadNotificationTime( AttributeManager::MESSAGE );
 	}
 
 	/**
@@ -250,28 +192,31 @@ class MWEchoNotifUser {
 	 *   If set to 'preference', uses the user's preference.
 	 * @return bool|MWTimestamp Timestamp of latest unread message, or false if there are no unread messages.
 	 */
-	public function getLastUnreadNotificationTime( $section = EchoAttributeManager::ALL, $global = 'preference' ) {
-		if ( !$this->mUser->isRegistered() ) {
+	public function getLastUnreadNotificationTime( $section = AttributeManager::ALL, $global = 'preference' ) {
+		if ( !$this->user->isRegistered() ) {
 			return false;
 		}
 
+		$data = $this->getCountsAndTimestamps( $this->resolveGlobalParam( $global ) );
+		// No global user exists, no data. Use only local count
+		$data = $data['global'] ?? $data['local'];
+		$timestamp = $data[$section]['timestamp'];
+		return $timestamp === -1 ? false : new MWTimestamp( $timestamp );
+	}
+
+	/**
+	 * @param bool|string $global
+	 * @return bool
+	 */
+	private function resolveGlobalParam( $global ): bool {
 		global $wgEchoCrossWikiNotifications;
 		if ( !$wgEchoCrossWikiNotifications ) {
 			// Ignore the $global parameter
-			$global = false;
+			return false;
+		} elseif ( $global === 'preference' ) {
+			return $this->getForeignNotifications()->isEnabledByUser();
 		}
-
-		if ( $global === 'preference' ) {
-			$global = $this->getForeignNotifications()->isEnabledByUser();
-		}
-
-		$data = $this->getCountsAndTimestamps( $global );
-		if ( $global && $data['global'] === null ) {
-			// No global user exists, no data. Use only local count
-			$global = false;
-		}
-		$timestamp = $data[$global ? 'global' : 'local'][$section]['timestamp'];
-		return $timestamp === -1 ? false : new MWTimestamp( $timestamp );
+		return $global;
 	}
 
 	/**
@@ -295,12 +240,12 @@ class MWEchoNotifUser {
 			// remaining?  If not, we should clear the newtalk flag.
 			$talkPageNotificationManager = MediaWikiServices::getInstance()
 				->getTalkPageNotificationManager();
-			if ( $talkPageNotificationManager->userHasNewMessages( $this->mUser ) ) {
-				$attributeManager = EchoServices::getInstance()->getAttributeManager();
+			if ( $talkPageNotificationManager->userHasNewMessages( $this->user ) ) {
+				$attributeManager = Services::getInstance()->getAttributeManager();
 				$categoryMap = $attributeManager->getEventsByCategory();
 				$usertalkTypes = $categoryMap['edit-user-talk'];
 				$unreadEditUserTalk = $this->notifMapper->fetchUnreadByUser(
-					$this->mUser,
+					$this->user,
 					1,
 					null,
 					$usertalkTypes,
@@ -308,7 +253,7 @@ class MWEchoNotifUser {
 					DB_PRIMARY
 				);
 				if ( $unreadEditUserTalk === [] ) {
-					$talkPageNotificationManager->removeUserHasNewMessages( $this->mUser );
+					$talkPageNotificationManager->removeUserHasNewMessages( $this->user );
 				}
 			}
 		}
@@ -337,12 +282,12 @@ class MWEchoNotifUser {
 			// If so, we should add the edit-user-talk flag
 			$talkPageNotificationManager = MediaWikiServices::getInstance()
 				->getTalkPageNotificationManager();
-			if ( !$talkPageNotificationManager->userHasNewMessages( $this->mUser ) ) {
-				$attributeManager = EchoServices::getInstance()->getAttributeManager();
+			if ( !$talkPageNotificationManager->userHasNewMessages( $this->user ) ) {
+				$attributeManager = Services::getInstance()->getAttributeManager();
 				$categoryMap = $attributeManager->getEventsByCategory();
 				$usertalkTypes = $categoryMap['edit-user-talk'];
 				$unreadEditUserTalk = $this->notifMapper->fetchUnreadByUser(
-					$this->mUser,
+					$this->user,
 					1,
 					null,
 					$usertalkTypes,
@@ -350,7 +295,7 @@ class MWEchoNotifUser {
 					DB_PRIMARY
 				);
 				if ( $unreadEditUserTalk !== [] ) {
-					$talkPageNotificationManager->setUserHasNewMessages( $this->mUser );
+					$talkPageNotificationManager->setUserHasNewMessages( $this->user );
 				}
 			}
 		}
@@ -368,7 +313,7 @@ class MWEchoNotifUser {
 	 * @param string[] $sections
 	 * @return bool
 	 */
-	public function markAllRead( array $sections = [ EchoAttributeManager::ALL ] ) {
+	public function markAllRead( array $sections = [ AttributeManager::ALL ] ) {
 		if ( $this->readOnlyMode->isReadOnly() ) {
 			return false;
 		}
@@ -376,14 +321,14 @@ class MWEchoNotifUser {
 		global $wgEchoMaxUpdateCount;
 
 		// Mark all sections as read if this is the case
-		if ( in_array( EchoAttributeManager::ALL, $sections ) ) {
-			$sections = EchoAttributeManager::$sections;
+		if ( in_array( AttributeManager::ALL, $sections ) ) {
+			$sections = AttributeManager::$sections;
 		}
 
-		$attributeManager = EchoServices::getInstance()->getAttributeManager();
-		$eventTypes = $attributeManager->getUserEnabledEventsBySections( $this->mUser, 'web', $sections );
+		$attributeManager = Services::getInstance()->getAttributeManager();
+		$eventTypes = $attributeManager->getUserEnabledEventsBySections( $this->user, 'web', $sections );
 
-		$notifs = $this->notifMapper->fetchUnreadByUser( $this->mUser, $wgEchoMaxUpdateCount, null, $eventTypes );
+		$notifs = $this->notifMapper->fetchUnreadByUser( $this->user, $wgEchoMaxUpdateCount, null, $eventTypes );
 
 		$eventIds = array_filter(
 			array_map( static function ( Notification $notif ) {
@@ -402,7 +347,7 @@ class MWEchoNotifUser {
 			/**
 			 * Keep the 'echo_target_page' records so they can be used for moderation.
 			 */
-			// $this->targetPageMapper->deleteByUserEvents( $this->mUser, $eventIds );
+			// $this->targetPageMapper->deleteByUserEvents( $this->user, $eventIds );
 		}
 
 		return $updated;
@@ -416,8 +361,8 @@ class MWEchoNotifUser {
 	 * @param WebRequest|null $originalRequest Original request data to be sent with these requests
 	 */
 	public function markReadForeign( array $eventIds, $wiki, ?WebRequest $originalRequest = null ) {
-		$foreignReq = new EchoForeignWikiRequest(
-			$this->userFactory->newFromUserIdentity( $this->mUser ),
+		$foreignReq = new ForeignWikiRequest(
+			$this->userFactory->newFromUserIdentity( $this->user ),
 			[
 				'action' => 'echomarkread',
 				'list' => implode( '|', $eventIds ),
@@ -438,14 +383,14 @@ class MWEchoNotifUser {
 	 * @return array[] Array of notification data as returned by api.php, keyed by event ID
 	 */
 	public function getForeignNotificationInfo( array $eventIds, $wiki, ?WebRequest $originalRequest = null ) {
-		$foreignReq = new EchoForeignWikiRequest(
-			$this->userFactory->newFromUserIdentity( $this->mUser ),
+		$foreignReq = new ForeignWikiRequest(
+			$this->userFactory->newFromUserIdentity( $this->user ),
 			[
 				'action' => 'query',
 				'meta' => 'notifications',
 				'notprop' => 'list',
 				'notfilter' => '!read',
-				'notlimit' => 'max'
+				'notlimit' => 'max',
 			],
 			[ $wiki ],
 			'notwikis'
@@ -478,7 +423,7 @@ class MWEchoNotifUser {
 		$this->cache->delete( $localMemcKey );
 
 		// Update the user touched timestamp for the local user
-		$this->userFactory->newFromUserIdentity( $this->mUser )->invalidateCache();
+		$this->userFactory->newFromUserIdentity( $this->user )->invalidateCache();
 
 		if ( $wgEchoCrossWikiNotifications ) {
 			// Delete cached global counts and timestamps
@@ -487,18 +432,18 @@ class MWEchoNotifUser {
 				$this->cache->delete( $globalMemcKey );
 			}
 
-			$uw = EchoUnreadWikis::newFromUser( $this->mUser );
+			$uw = UnreadWikis::newFromUser( $this->user );
 			if ( $uw ) {
 				// Immediately compute new local counts and timestamps
 				$newLocalData = $this->computeLocalCountsAndTimestamps( DB_PRIMARY );
 				// Write the new values to the echo_unread_wikis table
-				$alertTs = $newLocalData[EchoAttributeManager::ALERT]['timestamp'];
-				$messageTs = $newLocalData[EchoAttributeManager::MESSAGE]['timestamp'];
+				$alertTs = $newLocalData[AttributeManager::ALERT]['timestamp'];
+				$messageTs = $newLocalData[AttributeManager::MESSAGE]['timestamp'];
 				$uw->updateCount(
 					WikiMap::getCurrentWikiId(),
-					$newLocalData[EchoAttributeManager::ALERT]['count'],
+					$newLocalData[AttributeManager::ALERT]['count'],
 					$alertTs === -1 ? false : new MWTimestamp( $alertTs ),
-					$newLocalData[EchoAttributeManager::MESSAGE]['count'],
+					$newLocalData[AttributeManager::MESSAGE]['count'],
 					$messageTs === -1 ? false : new MWTimestamp( $messageTs )
 				);
 				// We could set() $newLocalData into the cache here, but we don't because that seems risky;
@@ -552,9 +497,9 @@ class MWEchoNotifUser {
 	 * the 'global' key will not be present. It could be null, if no global user exists.
 	 *
 	 * @param bool $includeGlobal Whether to include cross-wiki notifications as well
-	 * @return array
+	 * @return array[]
 	 */
-	public function getCountsAndTimestamps( $includeGlobal = false ) {
+	public function getCountsAndTimestamps( $includeGlobal = false ): array {
 		if ( $this->localCountsAndTimestamps === null ) {
 			$this->localCountsAndTimestamps = $this->cache->getWithSetCallback(
 				$this->getMemcKey( self::CACHE_KEY ),
@@ -596,13 +541,13 @@ class MWEchoNotifUser {
 	 * @return array[] [ 'alert' => [ 'count' => N, 'timestamp' => TS ], ... ]
 	 */
 	protected function computeLocalCountsAndTimestamps( $dbSource = DB_REPLICA ) {
-		$attributeManager = EchoServices::getInstance()->getAttributeManager();
+		$attributeManager = Services::getInstance()->getAttributeManager();
 		$result = [];
 		$totals = [ 'count' => 0, 'timestamp' => -1 ];
 
-		foreach ( EchoAttributeManager::$sections as $section ) {
+		foreach ( AttributeManager::$sections as $section ) {
 			$eventTypesToLoad = $attributeManager->getUserEnabledEventsBySections(
-				$this->mUser,
+				$this->user,
 				'web',
 				[ $section ]
 			);
@@ -616,7 +561,7 @@ class MWEchoNotifUser {
 			$totals['count'] += $count;
 
 			$notifications = $this->notifMapper->fetchUnreadByUser(
-				$this->mUser,
+				$this->user,
 				1,
 				null,
 				$eventTypesToLoad,
@@ -633,7 +578,7 @@ class MWEchoNotifUser {
 			$totals['timestamp'] = max( $totals['timestamp'], $timestamp );
 		}
 		$totals['count'] = self::capNotificationCount( $totals['count'] );
-		$result[EchoAttributeManager::ALL] = $totals;
+		$result[AttributeManager::ALL] = $totals;
 		return $result;
 	}
 
@@ -648,7 +593,7 @@ class MWEchoNotifUser {
 		$localData = $this->getCountsAndTimestamps()['local'];
 		$result = [];
 		$totals = [ 'count' => 0, 'timestamp' => -1 ];
-		foreach ( EchoAttributeManager::$sections as $section ) {
+		foreach ( AttributeManager::$sections as $section ) {
 			$localCount = $localData[$section]['count'];
 			$globalCount = self::capNotificationCount( $localCount + $this->getForeignCount( $section ) );
 			$result[$section]['count'] = $globalCount;
@@ -664,7 +609,7 @@ class MWEchoNotifUser {
 			$totals['timestamp'] = max( $totals['timestamp'], $globalTimestamp );
 		}
 		$totals['count'] = self::capNotificationCount( $totals['count'] );
-		$result[EchoAttributeManager::ALL] = $totals;
+		$result[AttributeManager::ALL] = $totals;
 		return $result;
 	}
 
@@ -676,10 +621,10 @@ class MWEchoNotifUser {
 		global $wgAllowHTMLEmail;
 
 		if ( $wgAllowHTMLEmail ) {
-			return $this->userOptionsLookup->getOption( $this->mUser, 'echo-email-format' );
+			return $this->userOptionsLookup->getOption( $this->user, 'echo-email-format' );
 		}
 
-		return EchoEmailFormat::PLAIN_TEXT;
+		return EmailFormat::PLAIN_TEXT;
 	}
 
 	/**
@@ -690,7 +635,7 @@ class MWEchoNotifUser {
 	 */
 	protected function getMemcKey( $key ) {
 		global $wgEchoCacheVersion;
-		return $this->cache->makeKey( $key, $this->mUser->getId(), $wgEchoCacheVersion );
+		return $this->cache->makeKey( $key, $this->user->getId(), $wgEchoCacheVersion );
 	}
 
 	/**
@@ -703,7 +648,7 @@ class MWEchoNotifUser {
 		global $wgEchoCacheVersion;
 		$globalId = MediaWikiServices::getInstance()
 			->getCentralIdLookup()
-			->centralIdFromLocalUser( $this->mUser, CentralIdLookup::AUDIENCE_RAW );
+			->centralIdFromLocalUser( $this->user, CentralIdLookup::AUDIENCE_RAW );
 		if ( !$globalId ) {
 			return false;
 		}
@@ -711,23 +656,23 @@ class MWEchoNotifUser {
 	}
 
 	/**
-	 * Lazy-construct an EchoForeignNotifications instance. This instance is force-enabled, so it
+	 * Lazy-construct an ForeignNotifications instance. This instance is force-enabled, so it
 	 * returns information about cross-wiki notifications even if the user has them disabled.
-	 * @return EchoForeignNotifications
+	 * @return ForeignNotifications
 	 */
 	protected function getForeignNotifications() {
 		if ( !$this->foreignNotifications ) {
-			$this->foreignNotifications = new EchoForeignNotifications( $this->mUser, true );
+			$this->foreignNotifications = new ForeignNotifications( $this->user, true );
 		}
 		return $this->foreignNotifications;
 	}
 
 	/**
 	 * Get the number of foreign notifications in a given section.
-	 * @param string $section One of EchoAttributeManager::$sections
+	 * @param string $section One of AttributeManager::$sections
 	 * @return int Number of foreign notifications
 	 */
-	protected function getForeignCount( $section = EchoAttributeManager::ALL ) {
+	protected function getForeignCount( $section = AttributeManager::ALL ) {
 		return self::capNotificationCount(
 			$this->getForeignNotifications()->getCount( $section )
 		);
@@ -735,17 +680,17 @@ class MWEchoNotifUser {
 
 	/**
 	 * Get the timestamp of the most recent foreign notification in a given section.
-	 * @param string $section One of EchoAttributeManager::$sections
+	 * @param string $section One of AttributeManager::$sections
 	 * @return MWTimestamp|false Timestamp of the most recent foreign notification, or false if
 	 *  there aren't any
 	 */
-	protected function getForeignTimestamp( $section = EchoAttributeManager::ALL ) {
+	protected function getForeignTimestamp( $section = AttributeManager::ALL ) {
 		return $this->getForeignNotifications()->getTimestamp( $section );
 	}
 
 	/**
 	 * Helper function to produce the capped number of notifications
-	 * based on the value of MWEchoNotifUser::MAX_BADGE_COUNT
+	 * based on the value of NotifUser::MAX_BADGE_COUNT
 	 *
 	 * @param int $number Raw notification count to cap
 	 * @return int Capped notification count

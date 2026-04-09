@@ -2,28 +2,21 @@
 
 namespace MediaWiki\Extension\Notifications\Cache;
 
-use MediaWiki\MediaWikiServices;
 use MediaWiki\Page\PageRecord;
+use MediaWiki\Page\PageStore;
+use MediaWiki\Title\TitleFactory;
 
 /**
- * Cache class that maps article id to Title object
+ * Cache class that maps article id to Title object.
+ * @fixme There should be no need for this class. Core's PageStore should be responsible for caching, if it's
+ * deemed necessary. See also T344124.
  */
 class TitleLocalCache extends LocalCache {
-
-	/**
-	 * @var TitleLocalCache
-	 */
-	private static $instance;
-
-	/**
-	 * @return TitleLocalCache
-	 */
-	public static function create() {
-		if ( !self::$instance ) {
-			self::$instance = new TitleLocalCache();
-		}
-
-		return self::$instance;
+	public function __construct(
+		private readonly PageStore $pageStore,
+		private readonly TitleFactory $titleFactory,
+	) {
+		parent::__construct();
 	}
 
 	/**
@@ -31,8 +24,7 @@ class TitleLocalCache extends LocalCache {
 	 */
 	protected function resolve( array $lookups ) {
 		if ( $lookups ) {
-			$titles = MediaWikiServices::getInstance()
-				->getPageStore()
+			$titles = $this->pageStore
 				->newSelectQueryBuilder()
 				->wherePageIds( $lookups )
 				->caller( __METHOD__ )
@@ -40,7 +32,7 @@ class TitleLocalCache extends LocalCache {
 
 			/** @var PageRecord $title */
 			foreach ( $titles as $title ) {
-				$title = MediaWikiServices::getInstance()->getTitleFactory()->castFromPageIdentity( $title );
+				$title = $this->titleFactory->castFromPageIdentity( $title );
 				yield $title->getArticleID() => $title;
 			}
 		}

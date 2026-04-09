@@ -2,13 +2,10 @@
 
 namespace MediaWiki\Extension\Notifications\Controller;
 
-use DeferredUpdates;
-use MediaWiki\Extension\Notifications\Mapper\EventMapper;
-use MediaWiki\Extension\Notifications\Mapper\NotificationMapper;
+use MediaWiki\Deferred\DeferredUpdates;
+use MediaWiki\Extension\Notifications\NotifUser;
 use MediaWiki\MediaWikiServices;
-use MWEchoNotifUser;
-use MWException;
-use User;
+use MediaWiki\User\User;
 
 /**
  * This class represents the controller for moderating notifications
@@ -20,15 +17,14 @@ class ModerationController {
 	 *
 	 * @param int[] $eventIds
 	 * @param bool $moderate Whether to moderate or unmoderate the events
-	 * @throws MWException
 	 */
 	public static function moderate( array $eventIds, $moderate ) {
 		if ( !$eventIds ) {
 			return;
 		}
 
-		$eventMapper = new EventMapper();
-		$notificationMapper = new NotificationMapper();
+		$eventMapper = MediaWikiServices::getInstance()->get( 'EchoEventMapper' );
+		$notificationMapper = MediaWikiServices::getInstance()->get( 'EchoNotificationMapper' );
 
 		$affectedUserIds = $notificationMapper->fetchUsersWithNotificationsForEvents( $eventIds );
 		$eventMapper->toggleDeleted( $eventIds, $moderate );
@@ -45,7 +41,7 @@ class ModerationController {
 			// users whose notifications have been moderated.
 			foreach ( $affectedUserIds as $userId ) {
 				$user = User::newFromId( $userId );
-				MWEchoNotifUser::newFromUser( $user )->resetNotificationCount();
+				NotifUser::newFromUser( $user )->resetNotificationCount();
 			}
 		} );
 	}

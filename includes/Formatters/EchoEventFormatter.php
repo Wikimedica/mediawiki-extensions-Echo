@@ -2,11 +2,11 @@
 
 namespace MediaWiki\Extension\Notifications\Formatters;
 
-use Language;
 use MediaWiki\Extension\Notifications\Model\Event;
+use MediaWiki\Language\Language;
 use MediaWiki\Logger\LoggerFactory;
-use Message;
-use User;
+use MediaWiki\Message\Message;
+use MediaWiki\User\User;
 
 /**
  * Abstract class that each "formatter" should implement.
@@ -21,15 +21,10 @@ use User;
  */
 abstract class EchoEventFormatter {
 
-	/** @var User */
-	protected $user;
-
-	/** @var Language */
-	protected $language;
-
-	public function __construct( User $user, Language $language ) {
-		$this->user = $user;
-		$this->language = $language;
+	public function __construct(
+		protected User $user,
+		protected Language $language,
+	) {
 	}
 
 	/**

@@ -2,16 +2,25 @@
 // phpcs:disable Generic.Files.LineLength -- Long html test examples
 // @phan-file-suppress PhanUndeclaredClassMethod, PhanUndeclaredClassConstant Other extensions used for testing purposes
 
+use MediaWiki\Content\WikitextContent;
 use MediaWiki\Extension\Notifications\Model\Event;
-use MediaWiki\MediaWikiServices;
+use MediaWiki\Maintenance\Maintenance;
+use MediaWiki\Notification\Notification;
+use MediaWiki\Notification\RecipientSet;
+use MediaWiki\Registration\ExtensionRegistry;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Revision\SlotRecord;
+use MediaWiki\Title\Title;
+use MediaWiki\User\User;
+use Wikimedia\Rdbms\IDBAccessObject;
 
+// @codeCoverageIgnoreStart
 $IP = getenv( 'MW_INSTALL_PATH' );
 if ( $IP === false ) {
 	$IP = __DIR__ . '/../../..';
 }
 require_once "$IP/maintenance/Maintenance.php";
+// @codeCoverageIgnoreEnd
 
 /**
  * A maintenance script that generates sample notifications for testing purposes.
@@ -32,6 +41,7 @@ class GenerateSampleNotifications extends Maintenance {
 		'edit-thanks',
 		'edu',
 		'page-connection',
+		'verify-email-reminder',
 	];
 
 	/** @var int */
@@ -142,6 +152,10 @@ class GenerateSampleNotifications extends Maintenance {
 			$this->generateWikibase( $user, $agent );
 		}
 
+		if ( $this->shouldGenerate( 'verify-email-reminder', $types ) ) {
+			$this->generateVerifyEmailReminder( $user );
+		}
+
 		$this->output( "Completed \n" );
 	}
 
@@ -181,7 +195,7 @@ class GenerateSampleNotifications extends Maintenance {
 		$this->addToUserTalk( $user, $agent, $section );
 	}
 
-	private function getOptionUser( $optionName ) {
+	private function getOptionUser( string $optionName ): User {
 		$username = $this->getOption( $optionName );
 		$user = User::newFromName( $username );
 		if ( !$user->isRegistered() ) {
@@ -190,7 +204,7 @@ class GenerateSampleNotifications extends Maintenance {
 		return $user;
 	}
 
-	private function generateRandomString( $length = 10 ) {
+	private function generateRandomString( int $length = 10 ): string {
 		return substr( str_shuffle( "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" ), 0, $length );
 	}
 
@@ -209,14 +223,14 @@ class GenerateSampleNotifications extends Maintenance {
 		}
 	}
 
-	private function addToUserTalk( User $user, User $agent, $contentText ) {
+	private function addToUserTalk( User $user, User $agent, string $contentText ) {
 		$this->addToPageContent( $user->getTalkPage(), $agent, $contentText );
 	}
 
-	private function addToPageContent( Title $title, User $agent, $contentText ) {
-		$page = MediaWikiServices::getInstance()->getWikiPageFactory()->newFromTitle( $title );
+	private function addToPageContent( Title $title, User $agent, string $contentText ): RevisionRecord {
+		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $title );
 		$previousContent = "";
-		$page->loadPageData( WikiPage::READ_LATEST );
+		$page->loadPageData( IDBAccessObject::READ_LATEST );
 		$revision = $page->getRevisionRecord();
 		if ( $revision ) {
 			$content = $revision->getContent( SlotRecord::MAIN, RevisionRecord::FOR_PUBLIC );
@@ -262,12 +276,12 @@ class GenerateSampleNotifications extends Maintenance {
 		$this->generateMultiplePageLinks( $user, $agent );
 	}
 
-	private function generateNewPageTitle() {
+	private function generateNewPageTitle(): Title {
 		return Title::newFromText( $this->generateRandomString() );
 	}
 
 	private function generateReverted( User $user, User $agent ) {
-		$services = MediaWikiServices::getInstance();
+		$services = $this->getServiceContainer();
 		$services->getUserGroupManager()->addUserToGroup( $agent, 'sysop' );
 
 		// revert (undo)
@@ -340,12 +354,11 @@ class GenerateSampleNotifications extends Maintenance {
 		Event::create( [
 			'type' => 'emailuser',
 			'extra' => [
-				'to-user-id' => $user->getId(),
 				'subject' => 'Long time no see',
 			],
 			'agent' => $agent,
 			'timestamp' => $this->getTimestamp(),
-		] );
+		], new RecipientSet( $user ) );
 	}
 
 	private function generateUserRights( User $user, User $agent ) {
@@ -356,7 +369,8 @@ class GenerateSampleNotifications extends Maintenance {
 		$this->createUserRightsNotification( $user, $agent, [ 'Add-1', 'Add-2' ], [ 'Remove-1', 'Remove-2' ] );
 	}
 
-	private function createUserRightsNotification( User $user, User $agent, $add, $remove ) {
+	private function createUserRightsNotification( User $user, User $agent, ?array $add, ?array $remove ) {
+		// as this is testing Echo notifications, lets keep triggering the Echo event for now
 		Event::create(
 			[
 				'type' => 'user-rights',
@@ -368,7 +382,7 @@ class GenerateSampleNotifications extends Maintenance {
 				],
 				'agent' => $agent,
 				'timestamp' => $this->getTimestamp(),
-			]
+			], new RecipientSet( $user )
 		);
 	}
 
@@ -382,11 +396,8 @@ class GenerateSampleNotifications extends Maintenance {
 			Event::create(
 				[
 					'type' => $eventType,
-					'extra' => [
-						'recipient' => $user->getId(),
-					],
 					'timestamp' => $this->getTimestamp(),
-				]
+				], new RecipientSet( $user )
 			);
 		}
 
@@ -394,11 +405,10 @@ class GenerateSampleNotifications extends Maintenance {
 			[
 				'type' => 'cx-suggestions-available',
 				'extra' => [
-					'recipient' => $user->getId(),
-					'lastTranslationTitle' => 'History of the People\'s Republic of China'
+					'lastTranslationTitle' => 'History of the People\'s Republic of China',
 				],
 				'timestamp' => $this->getTimestamp(),
-			]
+			], new RecipientSet( $user )
 		);
 	}
 
@@ -455,7 +465,7 @@ class GenerateSampleNotifications extends Maintenance {
 		] );
 	}
 
-	private function shouldGenerate( $type, array $types ) {
+	private function shouldGenerate( string $type, array $types ): bool {
 		return in_array( $type, $types );
 	}
 
@@ -516,6 +526,16 @@ class GenerateSampleNotifications extends Maintenance {
 			'timestamp' => $this->getTimestamp(),
 		] );
 		$output = $this->addTimestampToOutput( "{$agent->getName()} and {$otherUser->getName()} are thanking {$user->getName()} for edit {$revisionRecord->getId()} on {$title->getPrefixedText()}" );
+		$this->output( "$output\n" );
+	}
+
+	private function generateVerifyEmailReminder( User $user ) {
+		$notificationService = $this->getServiceContainer()->getNotificationService();
+		$notificationService->notify(
+			new Notification( 'verify-email-reminder' ),
+			new RecipientSet( $user )
+		);
+		$output = $this->addTimestampToOutput( "System message for verify-email-reminder sent to {$user->getName()}" );
 		$this->output( "$output\n" );
 	}
 
@@ -583,5 +603,7 @@ class GenerateSampleNotifications extends Maintenance {
 	}
 }
 
+// @codeCoverageIgnoreStart
 $maintClass = GenerateSampleNotifications::class;
 require_once RUN_MAINTENANCE_IF_MAIN;
+// @codeCoverageIgnoreEnd

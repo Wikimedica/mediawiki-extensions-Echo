@@ -30,6 +30,13 @@ $specialPageAliases['av'] = [
 	'Notifications' => [ 'Уведомления' ],
 ];
 
+/** Azerbaijani (Azərbaycanca) */
+$specialPageAliases['az'] = [
+	'Notifications' => [ 'Bildirişlər' ],
+	'DisplayNotificationsConfiguration' => [ 'BildirişKonfiqurasiyasınıGöstər' ],
+	'NotificationsMarkRead' => [ 'OxunmuşOlaraqİşarələ' ],
+];
+
 /** Western Balochi (بلوچی رخشانی) */
 $specialPageAliases['bgn'] = [
 	'Notifications' => [ 'آگاه_کورتینۆک_ئان' ],
@@ -185,11 +192,20 @@ $specialPageAliases['mt'] = [
 /** Norwegian Bokmål (norsk bokmål) */
 $specialPageAliases['nb'] = [
 	'Notifications' => [ 'Varsler' ],
+	'DisplayNotificationsConfiguration' => [ 'Vis_varselkonfigurasjon' ],
+	'NotificationsMarkRead' => [ 'Merk_varsel_som_lest' ],
 ];
 
 /** Dutch (Nederlands) */
 $specialPageAliases['nl'] = [
 	'Notifications' => [ 'Meldingen' ],
+];
+
+/** Norwegian Nynorsk (norsk nynorsk) */
+$specialPageAliases['nn'] = [
+	'Notifications' => [ 'Varsel' ],
+	'DisplayNotificationsConfiguration' => [ 'Syn_varselkonfigurasjon' ],
+	'NotificationsMarkRead' => [ 'Merk_varsel_som_lese' ],
 ];
 
 /** Punjabi (ਪੰਜਾਬੀ) */
@@ -266,15 +282,21 @@ $specialPageAliases['vi'] = [
 
 /** Chinese (中文) */
 $specialPageAliases['zh'] = [
-	'Notifications' => [ '通知' ],
+	'Notifications' => [ 'Notifications' ],
+	'DisplayNotificationsConfiguration' => [ 'DisplayNotificationsConfiguration' ],
+	'NotificationsMarkRead' => [ 'NotificationsMarkRead' ],
 ];
 
 /** Simplified Chinese (中文（简体）) */
 $specialPageAliases['zh-hans'] = [
 	'Notifications' => [ '通知' ],
+	'DisplayNotificationsConfiguration' => [ '显示通知配置' ],
+	'NotificationsMarkRead' => [ '标记通知为已读' ],
 ];
 
 /** Traditional Chinese (中文（繁體）) */
 $specialPageAliases['zh-hant'] = [
 	'Notifications' => [ '通知' ],
+	'DisplayNotificationsConfiguration' => [ '顯示通知設定' ],
+	'NotificationsMarkRead' => [ '標記通知為已讀' ],
 ];

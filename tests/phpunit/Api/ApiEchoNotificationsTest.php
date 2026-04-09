@@ -1,8 +1,13 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test\API;
+
+use MediaWiki\Tests\Api\ApiTestCase;
+
 /**
  * @group medium
  * @group API
+ * @group Database
  * @covers \MediaWiki\Extension\Notifications\Api\ApiEchoNotifications
  */
 class ApiEchoNotificationsTest extends ApiTestCase {

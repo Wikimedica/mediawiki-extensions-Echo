@@ -1,7 +1,10 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test\Unit;
+
 use MediaWiki\Extension\Notifications\Push\NotificationServiceClient;
 use MediaWiki\Extension\Notifications\Push\Subscription;
+use MediaWikiUnitTestCase;
 
 /** @covers \MediaWiki\Extension\Notifications\Push\NotificationServiceClient */
 class NotificationServiceClientUnitTest extends MediaWikiUnitTestCase {
@@ -17,12 +20,16 @@ class NotificationServiceClientUnitTest extends MediaWikiUnitTestCase {
 
 		$mock->expects( $this->exactly( $numOfCalls ) )
 			->method( 'sendRequest' )
-			->withConsecutive( ...$expected );
+			->willReturnCallback( function ( $provider, $payload ) use ( &$expected ): void {
+				$expectedIdx = array_search( [ $provider, $payload ], $expected, true );
+				$this->assertNotFalse( $expectedIdx, "Unexpected arguments (provider: $provider)" );
+				unset( $expected[$expectedIdx] );
+			} );
 
 		$mock->sendCheckEchoRequests( $subscriptions );
 	}
 
-	public function sendCheckEchoRequestsProvider(): array {
+	public static function sendCheckEchoRequestsProvider(): array {
 		$row = (object)[
 			'eps_token' => 'JKL123',
 			'epp_name' => 'fcm',
@@ -48,40 +55,40 @@ class NotificationServiceClientUnitTest extends MediaWikiUnitTestCase {
 		$subscriptions[] = Subscription::newFromRow( $row );
 
 		return [
+			[
+				1,
+				[ $subscriptions[0], $subscriptions[1] ],
 				[
-					1,
-					[ $subscriptions[0], $subscriptions[1] ],
 					[
+						'fcm',
 						[
-							'fcm',
-							[
-								'deviceTokens' => [ "JKL123", 'DEF456' ],
-								'messageType' => 'checkEchoV1'
-							]
-						]
-					]
-				],
-				[
-					2,
-					$subscriptions,
-					[
-						[
-							'fcm',
-							[
-								'deviceTokens' => [ "JKL123", 'DEF456' ],
-								'messageType' => 'checkEchoV1'
-							]
+							'deviceTokens' => [ "JKL123", 'DEF456' ],
+							'messageType' => 'checkEchoV1',
 						],
+					],
+				],
+			],
+			[
+				2,
+				$subscriptions,
+				[
+					[
+						'fcm',
 						[
-							'apns',
-							[
-								'deviceTokens' => [ 'GHI789' ],
-								'messageType' => 'checkEchoV1',
-								'topic' => 'test'
-							]
-						]
-				]
-			]
+							'deviceTokens' => [ "JKL123", 'DEF456' ],
+							'messageType' => 'checkEchoV1',
+						],
+					],
+					[
+						'apns',
+						[
+							'deviceTokens' => [ 'GHI789' ],
+							'messageType' => 'checkEchoV1',
+							'topic' => 'test',
+						],
+					],
+				],
+			],
 		];
 	}
 

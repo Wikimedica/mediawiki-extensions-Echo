@@ -1,17 +1,14 @@
-'use strict';
+import NotificationsPage from '../pageobjects/notifications.page.js';
+import UserLoginPage from 'wdio-mediawiki/LoginPage';
 
-const assert = require( 'assert' ),
-	NotificationsPage = require( '../pageobjects/notifications.page' ),
-	UserLoginPage = require( 'wdio-mediawiki/LoginPage' );
+describe( 'Notifications', () => {
 
-describe( 'Notifications', function () {
+	it( 'checks for Notifications Page @daily', async () => {
 
-	it( 'checks for Notifications Page @daily', async function () {
-
-		await UserLoginPage.login( browser.config.mwUser, browser.config.mwPwd );
+		await UserLoginPage.login( browser.options.capabilities[ 'mw:user' ], browser.options.capabilities[ 'mw:pwd' ] );
 		await NotificationsPage.open();
 
-		assert.strictEqual( await NotificationsPage.notificationHeading.getText(), 'Notifications' );
+		await expect( await NotificationsPage.notificationHeading ).toHaveText( 'Notifications' );
 
 	} );
 

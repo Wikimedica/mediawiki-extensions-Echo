@@ -7,7 +7,6 @@
 
 namespace MediaWiki\Extension\Notifications\Test;
 
-use MediaWiki\MediaWikiServices;
 use MediaWikiIntegrationTestCase;
 
 /**
@@ -15,17 +14,18 @@ use MediaWikiIntegrationTestCase;
  *
  * @coversNothing PHPUnit does not support covering annotations for files
  * @group Echo
+ * @group Database
  */
 class ServiceWiringTest extends MediaWikiIntegrationTestCase {
 	/**
 	 * @dataProvider provideService
 	 */
 	public function testService( string $name ) {
-		MediaWikiServices::getInstance()->get( $name );
+		$this->getServiceContainer()->get( $name );
 		$this->addToAssertionCount( 1 );
 	}
 
-	public function provideService() {
+	public static function provideService() {
 		$wiring = require __DIR__ . '/../../ServiceWiring.php';
 		foreach ( $wiring as $name => $_ ) {
 			yield $name => [ $name ];

@@ -2,21 +2,18 @@
 
 namespace MediaWiki\Extension\Notifications\Push\Api;
 
-use ApiBase;
-use ApiMain;
-use ApiUsageException;
-use EchoServices;
+use MediaWiki\Api\ApiBase;
+use MediaWiki\Api\ApiMain;
+use MediaWiki\Api\ApiUsageException;
 use MediaWiki\Extension\Notifications\Push\SubscriptionManager;
 use MediaWiki\Extension\Notifications\Push\Utils;
+use MediaWiki\Extension\Notifications\Services;
 use Wikimedia\ParamValidator\ParamValidator;
 
 class ApiEchoPushSubscriptionsDelete extends ApiBase {
 
 	/** @var ApiBase */
 	private $parent;
-
-	/** @var SubscriptionManager */
-	private $subscriptionManager;
 
 	/**
 	 * Static entry point for initializing the module
@@ -25,24 +22,18 @@ class ApiEchoPushSubscriptionsDelete extends ApiBase {
 	 * @return ApiEchoPushSubscriptionsDelete
 	 */
 	public static function factory( ApiBase $parent, string $name ): ApiEchoPushSubscriptionsDelete {
-		$subscriptionManager = EchoServices::getInstance()->getPushSubscriptionManager();
+		$subscriptionManager = Services::getInstance()->getPushSubscriptionManager();
 		$module = new self( $parent->getMain(), $name, $subscriptionManager );
 		$module->parent = $parent;
 		return $module;
 	}
 
-	/**
-	 * @param ApiMain $mainModule
-	 * @param string $moduleName
-	 * @param SubscriptionManager $subscriptionManager
-	 */
 	public function __construct(
 		ApiMain $mainModule,
 		string $moduleName,
-		SubscriptionManager $subscriptionManager
+		private readonly SubscriptionManager $subscriptionManager,
 	) {
 		parent::__construct( $mainModule, $moduleName );
-		$this->subscriptionManager = $subscriptionManager;
 	}
 
 	/**
@@ -59,7 +50,7 @@ class ApiEchoPushSubscriptionsDelete extends ApiBase {
 		// Restrict deletion to the user's own token(s) if not a push subscription manager
 		try {
 			$this->checkUserRightsAny( 'manage-all-push-subscriptions' );
-		} catch ( ApiUsageException $e ) {
+		} catch ( ApiUsageException ) {
 			$userId = Utils::getPushUserId( $this->getUser() );
 		}
 
@@ -71,7 +62,6 @@ class ApiEchoPushSubscriptionsDelete extends ApiBase {
 
 	/**
 	 * Get the parent module.
-	 * @return ApiBase
 	 */
 	public function getParent(): ApiBase {
 		return $this->parent;
@@ -92,7 +82,7 @@ class ApiEchoPushSubscriptionsDelete extends ApiBase {
 	protected function getExamplesMessages(): array {
 		return [
 			"action=echopushsubscriptions&command=delete&providertoken=ABC123" =>
-				"apihelp-echopushsubscriptions+delete-example"
+				"apihelp-echopushsubscriptions+delete-example",
 		];
 	}
 

@@ -1,7 +1,14 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test;
+
+use MediaWiki\Context\DerivativeContext;
+use MediaWiki\Context\RequestContext;
 use MediaWiki\Extension\Notifications\Mapper\NotificationMapper;
 use MediaWiki\Extension\Notifications\Model\Event;
+use MediaWiki\User\User;
+use MediaWiki\User\UserIdentity;
+use MediaWikiIntegrationTestCase;
 
 /**
  * Tests for the built in notification types
@@ -20,7 +27,7 @@ class NotificationsTest extends MediaWikiIntegrationTestCase {
 
 	/**
 	 * Helper function to get a user's latest notification
-	 * @param User $user
+	 * @param UserIdentity $user
 	 * @return Event
 	 */
 	public static function getLatestNotification( $user ) {
@@ -41,11 +48,9 @@ class NotificationsTest extends MediaWikiIntegrationTestCase {
 
 		$context = new DerivativeContext( RequestContext::getMain() );
 		$context->setUser( $this->sysop );
-		$ur = $this->getServiceContainer()
-			->getSpecialPageFactory()
-			->getPage( 'Userrights' );
-		$ur->setContext( $context );
-		$ur->doSaveUserGroups( $user, [ 'sysop' ], [], 'reason' );
+		$userGroupsAssignmentService = $this->getServiceContainer()->getUserGroupAssignmentService();
+		$userGroupsAssignmentService->saveChangesToUserGroups( $context->getAuthority(), $user, [ 'sysop' ], [], [],
+			'reason' );
 		$event = self::getLatestNotification( $user );
 		$this->assertEquals( 'user-rights', $event->getType() );
 		$this->assertEquals( $this->sysop->getName(), $event->getAgent()->getName() );

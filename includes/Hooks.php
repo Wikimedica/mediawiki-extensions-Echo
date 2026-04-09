@@ -2,87 +2,83 @@
 
 namespace MediaWiki\Extension\Notifications;
 
-use ApiModuleManager;
-use Config;
-use Content;
-use DatabaseUpdater;
-use DeferredUpdates;
-use EchoAttributeManager;
-use EchoDiscussionParser;
-use EchoEmailFormat;
-use EchoEmailFrequency;
-use EchoSeenTime;
-use EchoServices;
-use EmailNotification;
-use ExtensionRegistry;
-use Hooks as MWHooks;
-use HTMLCheckMatrix;
-use LinksUpdate;
-use LogEntry;
-use MailAddress;
+use LogicException;
+use MediaWiki\Api\ApiModuleManager;
 use MediaWiki\Api\Hook\ApiMain__moduleManagerHook;
-use MediaWiki\Auth\Hook\LocalUserCreatedHook;
+use MediaWiki\Auth\AuthManager;
+use MediaWiki\Config\Config;
 use MediaWiki\DAO\WikiAwareEntity;
+use MediaWiki\Deferred\DeferredUpdates;
+use MediaWiki\Deferred\LinksUpdate\LinksTable;
+use MediaWiki\Deferred\LinksUpdate\LinksUpdate;
 use MediaWiki\Extension\Notifications\Controller\ModerationController;
 use MediaWiki\Extension\Notifications\Controller\NotificationController;
 use MediaWiki\Extension\Notifications\Formatters\EchoEventPresentationModel;
+use MediaWiki\Extension\Notifications\Hooks\HookRunner;
 use MediaWiki\Extension\Notifications\Mapper\EventMapper;
 use MediaWiki\Extension\Notifications\Mapper\NotificationMapper;
 use MediaWiki\Extension\Notifications\Model\Event;
-use MediaWiki\Extension\Notifications\Model\Notification;
+use MediaWiki\Extension\Notifications\Notifications\UserRightsNotification;
 use MediaWiki\Extension\Notifications\Push\Api\ApiEchoPushSubscriptions;
-use MediaWiki\Hook\AbortTalkPageEmailNotificationHook;
-use MediaWiki\Hook\BeforePageDisplayHook;
 use MediaWiki\Hook\EmailUserCompleteHook;
 use MediaWiki\Hook\GetNewMessagesAlertHook;
 use MediaWiki\Hook\LinksUpdateCompleteHook;
 use MediaWiki\Hook\LoginFormValidErrorMessagesHook;
-use MediaWiki\Hook\OutputPageCheckLastModifiedHook;
 use MediaWiki\Hook\PreferencesGetIconHook;
 use MediaWiki\Hook\RecentChange_saveHook;
-use MediaWiki\Hook\SendWatchlistEmailNotificationHook;
 use MediaWiki\Hook\SkinTemplateNavigation__UniversalHook;
-use MediaWiki\Logger\LoggerFactory;
+use MediaWiki\Hook\SpecialMuteModifyFormFieldsHook;
+use MediaWiki\HookContainer\HookContainer;
+use MediaWiki\HTMLForm\Field\HTMLCheckMatrix;
+use MediaWiki\Language\Language;
+use MediaWiki\Linker\LinkRenderer;
+use MediaWiki\Mail\MailAddress;
+use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
-use MediaWiki\Page\Hook\ArticleDeleteCompleteHook;
+use MediaWiki\Notification\NotificationService;
+use MediaWiki\Notification\RecipientSet;
+use MediaWiki\Output\Hook\BeforePageDisplayHook;
+use MediaWiki\Output\Hook\OutputPageCheckLastModifiedHook;
+use MediaWiki\Output\OutputPage;
 use MediaWiki\Page\Hook\ArticleUndeleteHook;
 use MediaWiki\Page\Hook\RollbackCompleteHook;
+use MediaWiki\Page\WikiPage;
+use MediaWiki\Permissions\PermissionManager;
 use MediaWiki\Preferences\Hook\GetPreferencesHook;
 use MediaWiki\Preferences\MultiTitleFilter;
 use MediaWiki\Preferences\MultiUsernameFilter;
+use MediaWiki\RecentChanges\RecentChange;
+use MediaWiki\Registration\ExtensionRegistry;
+use MediaWiki\Request\WebRequest;
 use MediaWiki\ResourceLoader as RL;
 use MediaWiki\ResourceLoader\Hook\ResourceLoaderRegisterModulesHook;
 use MediaWiki\ResourceLoader\ResourceLoader;
 use MediaWiki\Revision\RevisionRecord;
-use MediaWiki\Storage\EditResult;
-use MediaWiki\Storage\Hook\PageSaveCompleteHook;
+use MediaWiki\Skin\Skin;
+use MediaWiki\Skin\SkinTemplate;
+use MediaWiki\SpecialPage\SpecialPage;
+use MediaWiki\Title\NamespaceInfo;
+use MediaWiki\Title\Title;
+use MediaWiki\User\CentralId\CentralIdLookup;
 use MediaWiki\User\Hook\UserClearNewTalkNotificationHook;
 use MediaWiki\User\Hook\UserGetDefaultOptionsHook;
 use MediaWiki\User\Hook\UserGroupsChangedHook;
 use MediaWiki\User\Hook\UserSaveSettingsHook;
 use MediaWiki\User\Options\Hook\LoadUserOptionsHook;
 use MediaWiki\User\Options\Hook\SaveUserOptionsHook;
+use MediaWiki\User\Options\UserOptionsManager;
+use MediaWiki\User\TalkPageNotificationManager;
+use MediaWiki\User\User;
+use MediaWiki\User\UserEditTracker;
+use MediaWiki\User\UserFactory;
 use MediaWiki\User\UserIdentity;
-use MWEchoDbFactory;
-use MWEchoNotifUser;
-use MWException;
-use OutputPage;
-use RecentChange;
-use ResourceLoaderEchoImageModule;
-use Skin;
-use SkinTemplate;
-use SpecialPage;
-use Title;
-use UpdateEchoSchemaForSuppression;
-use User;
-use WebRequest;
-use WikiMap;
-use WikiPage;
+use MediaWiki\WikiMap\WikiMap;
+use MobileContext;
+use Wikimedia\Message\MessageValue;
+use Wikimedia\Stats\StatsFactory;
 
 class Hooks implements
-	AbortTalkPageEmailNotificationHook,
 	ApiMain__moduleManagerHook,
-	ArticleDeleteCompleteHook,
 	ArticleUndeleteHook,
 	BeforePageDisplayHook,
 	EmailUserCompleteHook,
@@ -90,41 +86,49 @@ class Hooks implements
 	GetPreferencesHook,
 	LinksUpdateCompleteHook,
 	LoadUserOptionsHook,
-	LocalUserCreatedHook,
 	LoginFormValidErrorMessagesHook,
 	OutputPageCheckLastModifiedHook,
-	PageSaveCompleteHook,
 	PreferencesGetIconHook,
 	RecentChange_saveHook,
 	ResourceLoaderRegisterModulesHook,
 	RollbackCompleteHook,
 	SaveUserOptionsHook,
-	SendWatchlistEmailNotificationHook,
 	SkinTemplateNavigation__UniversalHook,
 	UserClearNewTalkNotificationHook,
 	UserGetDefaultOptionsHook,
 	UserGroupsChangedHook,
-	UserSaveSettingsHook
+	UserSaveSettingsHook,
+	SpecialMuteModifyFormFieldsHook
 {
-	/**
-	 * @var Config
-	 */
-	private $config;
+	private readonly StatsFactory $statsFactory;
 
-	/** @var array */
-	private static $revertedRevIds = [];
+	private static array $revertedRevIds = [];
 
-	public function __construct( Config $config ) {
-		$this->config = $config;
+	public function __construct(
+		private readonly AuthManager $authManager,
+		private readonly CentralIdLookup $centralIdLookup,
+		private readonly Config $config,
+		private readonly AttributeManager $attributeManager,
+		private readonly HookContainer $hookContainer,
+		private readonly Language $contentLanguage,
+		private readonly LinkRenderer $linkRenderer,
+		private readonly NamespaceInfo $namespaceInfo,
+		private readonly NotificationService $notificationService,
+		private readonly PermissionManager $permissionManager,
+		StatsFactory $statsFactory,
+		private readonly TalkPageNotificationManager $talkPageNotificationManager,
+		private readonly UserEditTracker $userEditTracker,
+		private readonly UserFactory $userFactory,
+		private readonly UserOptionsManager $userOptionsManager,
+	) {
+		$this->statsFactory = $statsFactory->withComponent( 'Echo' );
 	}
 
 	/**
 	 * @param array &$defaults
 	 */
 	public function onUserGetDefaultOptions( &$defaults ) {
-		global $wgAllowHTMLEmail, $wgEchoNotificationCategories, $wgEchoEnablePush;
-
-		if ( $wgAllowHTMLEmail ) {
+		if ( $this->config->get( MainConfigNames::AllowHTMLEmail ) ) {
 			$defaults['echo-email-format'] = 'html';
 		} else {
 			$defaults['echo-email-format'] = 'plain-text';
@@ -159,8 +163,21 @@ class Hooks implements
 			'minor-watchlist' => [
 				'web' => false,
 			],
+			'api-triggered' => [
+				// emails are sent only if sender also sets the API option, which is disabled by default
+				'email' => true,
+			],
+			'verify-email-reminder' => [
+				'web' => true,
+				// Echo emails are generally not sent if the user doesn't have a confirmed email
+				// address, but we special case this notification type because of its
+				// account security implications, see Notifier::notifyWithEmail
+				'email' => true,
+			],
 		];
-		if ( $wgEchoEnablePush ) {
+
+		$echoPushEnabled = $this->config->get( ConfigNames::EnablePush );
+		if ( $echoPushEnabled ) {
 			$presets['default']['push'] = true;
 			$presets['article-linked']['push'] = false;
 			$presets['mention-failure']['push'] = false;
@@ -169,7 +186,7 @@ class Hooks implements
 			$presets['minor-watchlist']['push'] = false;
 		}
 
-		foreach ( $wgEchoNotificationCategories as $category => $categoryData ) {
+		foreach ( $this->config->get( ConfigNames::NotificationCategories ) as $category => $categoryData ) {
 			if ( !isset( $defaults["echo-subscriptions-email-{$category}"] ) ) {
 				$defaults["echo-subscriptions-email-{$category}"] = $presets[$category]['email']
 					?? $presets['default']['email'];
@@ -178,7 +195,7 @@ class Hooks implements
 				$defaults["echo-subscriptions-web-{$category}"] = $presets[$category]['web']
 					?? $presets['default']['web'];
 			}
-			if ( $wgEchoEnablePush && !isset( $defaults["echo-subscriptions-push-{$category}"] ) ) {
+			if ( $echoPushEnabled && !isset( $defaults["echo-subscriptions-push-{$category}"] ) ) {
 				$defaults["echo-subscriptions-push-{$category}"] = $presets[$category]['push']
 					// @phan-suppress-next-line PhanTypePossiblyInvalidDimOffset
 					?? $presets['default']['push'];
@@ -194,11 +211,16 @@ class Hooks implements
 		global $wgEchoNotifications, $wgEchoNotificationCategories, $wgEchoNotificationIcons,
 			$wgEchoMentionStatusNotifications, $wgAllowArticleReminderNotification, $wgAPIModules,
 			$wgEchoWatchlistNotifications, $wgEchoSeenTimeCacheType, $wgMainStash, $wgEnableEmail,
-			$wgEnableUserEmail;
+			$wgEnableUserEmail, $wgEchoEnableApiEvents;
 
-		// allow extensions to define their own event
-		MWHooks::run( 'BeforeCreateEchoEvent',
-			[ &$wgEchoNotifications, &$wgEchoNotificationCategories, &$wgEchoNotificationIcons ] );
+		// add events defined in extension attributes (extension.json)
+		$exReg = ExtensionRegistry::getInstance();
+		$wgEchoNotifications += $exReg->getAttribute( 'EchoNotifications' );
+		$wgEchoNotificationCategories += $exReg->getAttribute( 'EchoNotificationCategories' );
+		$wgEchoNotificationIcons += $exReg->getAttribute( 'EchoNotificationIcons' );
+		// allow extensions to define their events dynamically, or modify existing ones (deprecated)
+		( new HookRunner( MediaWikiServices::getInstance()->getHookContainer() ) )->onBeforeCreateEchoEvent(
+			$wgEchoNotifications, $wgEchoNotificationCategories, $wgEchoNotificationIcons );
 
 		// Only allow mention status notifications when enabled
 		if ( !$wgEchoMentionStatusNotifications ) {
@@ -223,171 +245,33 @@ class Hooks implements
 			unset( $wgEchoNotificationCategories['emailuser'] );
 		}
 
-		// Default $wgEchoSeenTimeCacheType to $wgMainStash
-		if ( $wgEchoSeenTimeCacheType === null ) {
-			$wgEchoSeenTimeCacheType = $wgMainStash;
+		// Only allow API-triggered notifications when enabled
+		if ( !$wgEchoEnableApiEvents ) {
+			unset( $wgEchoNotificationCategories['api-triggered'] );
 		}
+
+		// Default $wgEchoSeenTimeCacheType to $wgMainStash
+		$wgEchoSeenTimeCacheType ??= $wgMainStash;
 	}
 
 	/**
 	 * Handler for ResourceLoaderRegisterModules hook
-	 * @param ResourceLoader $resourceLoader
 	 */
 	public function onResourceLoaderRegisterModules( ResourceLoader $resourceLoader ): void {
-		global $wgExtensionDirectory, $wgEchoNotificationIcons, $wgEchoSecondaryIcons;
 		$resourceLoader->register( 'ext.echo.emailicons', [
 			'class' => ResourceLoaderEchoImageModule::class,
-			'icons' => $wgEchoNotificationIcons,
+			'icons' => $this->config->get( ConfigNames::NotificationIcons ),
 			'selector' => '.mw-echo-icon-{name}',
-			'localBasePath' => $wgExtensionDirectory,
-			'remoteExtPath' => 'Echo/modules'
+			'localBasePath' => $this->config->get( MainConfigNames::ExtensionDirectory ),
+			'remoteExtPath' => 'Echo/modules',
 		] );
 		$resourceLoader->register( 'ext.echo.secondaryicons', [
 			'class' => ResourceLoaderEchoImageModule::class,
-			'icons' => $wgEchoSecondaryIcons,
+			'icons' => $this->config->get( ConfigNames::SecondaryIcons ),
 			'selector' => '.mw-echo-icon-{name}',
-			'localBasePath' => $wgExtensionDirectory,
-			'remoteExtPath' => 'Echo/modules'
+			'localBasePath' => $this->config->get( MainConfigNames::ExtensionDirectory ),
+			'remoteExtPath' => 'Echo/modules',
 		] );
-	}
-
-	/**
-	 * @param DatabaseUpdater $updater
-	 */
-	public static function onLoadExtensionSchemaUpdates( $updater ) {
-		global $wgEchoCluster;
-		if ( $wgEchoCluster ) {
-			// DatabaseUpdater does not support other databases, so skip
-			return;
-		}
-
-		$db = $updater->getDB();
-		$dbType = $db->getType();
-
-		$dir = dirname( __DIR__ ) . '/sql';
-
-		$updater->addExtensionTable( 'echo_event', "$dir/$dbType/tables-generated.sql" );
-
-		// 1.33
-		// Can't use addPostDatabaseUpdateMaintenance() here because that would
-		// run the migration script after dropping the fields
-		$updater->addExtensionUpdate( [ 'runMaintenance', UpdateEchoSchemaForSuppression::class,
-			'extensions/Echo/maintenance/updateEchoSchemaForSuppression.php' ] );
-		$updater->dropExtensionField( 'echo_event', 'event_page_namespace',
-			"$dir/patch-drop-echo_event-event_page_namespace.sql" );
-		$updater->dropExtensionField( 'echo_event', 'event_page_title',
-			"$dir/patch-drop-echo_event-event_page_title.sql" );
-		if ( $dbType === 'mysql' ) {
-			$updater->dropExtensionField( 'echo_notification', 'notification_bundle_base',
-				"$dir/mysql/patch-drop-notification_bundle_base.sql" );
-			$updater->dropExtensionField( 'echo_notification', 'notification_bundle_display_hash',
-				"$dir/mysql/patch-drop-notification_bundle_display_hash.sql" );
-		}
-		$updater->dropExtensionIndex( 'echo_notification', 'echo_notification_user_hash_timestamp',
-			"$dir/patch-drop-user-hash-timestamp-index.sql" );
-
-		// 1.35
-		$updater->addExtensionTable( 'echo_push_provider', "$dir/echo_push_provider.sql" );
-		$updater->addExtensionTable( 'echo_push_subscription', "$dir/echo_push_subscription.sql" );
-
-		// 1.36
-		$updater->addExtensionTable( 'echo_push_topic', "$dir/echo_push_topic.sql" );
-
-		// 1.39
-		if ( $dbType === 'mysql' && $db->tableExists( 'echo_push_subscription', __METHOD__ ) ) {
-			// Splitted into single steps to support updates from some releases as well - T322143
-			$updater->renameExtensionIndex(
-				'echo_push_subscription',
-				'echo_push_subscription_user_id',
-				'eps_user',
-				"$dir/$dbType/patch-echo_push_subscription-rename-index-eps_user.sql",
-				false
-			);
-			$updater->dropExtensionIndex(
-				'echo_push_subscription',
-				'echo_push_subscription_token',
-				"$dir/$dbType/patch-echo_push_subscription-drop-index-eps_token.sql"
-			);
-			$updater->addExtensionIndex(
-				'echo_push_subscription',
-				'eps_token',
-				"$dir/$dbType/patch-echo_push_subscription-create-index-eps_token.sql"
-			);
-			$updater->addExtensionField(
-				'echo_push_subscription',
-				'eps_topic',
-				"$dir/$dbType/patch-echo_push_subscription-add-column-eps_topic.sql"
-			);
-
-			$res = $db->query( 'SHOW CREATE TABLE ' . $db->tableName( 'echo_push_subscription' ), __METHOD__ );
-			$row = $res ? $res->fetchRow() : false;
-			$statement = $row ? $row[1] : '';
-			if ( str_contains( $statement, $db->addIdentifierQuotes( 'echo_push_subscription_ibfk_1' ) ) ) {
-				$updater->modifyExtensionTable(
-					'echo_push_subscription',
-					"$dir/$dbType/patch-echo_push_subscription-drop-foreign-keys_1.sql"
-				);
-			}
-			if ( str_contains( $statement, $db->addIdentifierQuotes( 'echo_push_subscription_ibfk_2' ) ) ) {
-				$updater->modifyExtensionTable(
-					'echo_push_subscription',
-					"$dir/$dbType/patch-echo_push_subscription-drop-foreign-keys_2.sql"
-				);
-			}
-		}
-		if ( $dbType === 'sqlite' ) {
-			$updater->addExtensionIndex( 'echo_push_subscription', 'eps_user',
-				"$dir/$dbType/patch-cleanup-push_subscription-foreign-keys-indexes.sql" );
-		}
-
-		global $wgEchoSharedTrackingCluster, $wgEchoSharedTrackingDB;
-		// Following tables should only be created if both cluster and database are false.
-		// Otherwise they are not created in the place they are accesses, because
-		// DatabaseUpdater does not support other databases other than main wiki schema.
-		if ( $wgEchoSharedTrackingCluster === false && $wgEchoSharedTrackingDB === false ) {
-			$updater->addExtensionTable( 'echo_unread_wikis', "$dir/$dbType/tables-sharedtracking-generated.sql" );
-
-			// 1.34 (backported) - not for sqlite, the used data type supports the new length
-			if ( $updater->getDB()->getType() === 'mysql' ) {
-				$updater->modifyExtensionField( 'echo_unread_wikis', 'euw_wiki',
-					"$dir/mysql/patch-increase-varchar-echo_unread_wikis-euw_wiki.sql" );
-			}
-		}
-	}
-
-	/**
-	 * Handler for EchoGetBundleRule hook, which defines the bundle rule for each notification
-	 *
-	 * @param Event $event
-	 * @param string &$bundleString Determines how the notification should be bundled, for example,
-	 * talk page notification is bundled based on namespace and title, the bundle string would be
-	 * 'edit-user-talk-' + namespace + title, email digest/email bundling would use this hash as
-	 * a key to identify bundle-able event.  For web bundling, we bundle further based on user's
-	 * visit to the overlay, we would generate a display hash based on the hash of $bundleString
-	 */
-	public static function onEchoGetBundleRules( $event, &$bundleString ) {
-		switch ( $event->getType() ) {
-			case 'edit-user-talk':
-			case 'page-linked':
-				$bundleString = $event->getType();
-				if ( $event->getTitle() ) {
-					$bundleString .= '-' . $event->getTitle()->getNamespace()
-						. '-' . $event->getTitle()->getDBkey();
-				}
-				break;
-			case 'mention-success':
-			case 'mention-failure':
-				$bundleString = 'mention-status-' . $event->getExtraParam( 'revid' );
-				break;
-			case 'watchlist-change':
-			case 'minor-watchlist-change':
-				$bundleString = 'watchlist-change';
-				if ( $event->getTitle() ) {
-					$bundleString .= '-' . $event->getTitle()->getNamespace()
-						. '-' . $event->getTitle()->getDBkey();
-				}
-				break;
-		}
 	}
 
 	/**
@@ -396,56 +280,53 @@ class Hooks implements
 	 *
 	 * @param User $user User to get preferences for
 	 * @param array &$preferences Preferences array
-	 *
-	 * @throws MWException
 	 */
 	public function onGetPreferences( $user, &$preferences ) {
-		global $wgEchoEnableEmailBatch,
-			$wgEchoNotifiers, $wgEchoNotificationCategories, $wgEchoNotifications,
-			$wgAllowHTMLEmail, $wgEchoPollForUpdates,
-			$wgEchoCrossWikiNotifications, $wgEchoPerUserBlacklist,
-			$wgEchoWatchlistNotifications;
-
-		$attributeManager = EchoServices::getInstance()->getAttributeManager();
+		// The following messages are generated upstrem:
+		// * prefs-echo
+		// * prefs-description-echo
 
 		// Show email frequency options
 		$freqOptions = [
-			'echo-pref-email-frequency-never' => EchoEmailFrequency::NEVER,
-			'echo-pref-email-frequency-immediately' => EchoEmailFrequency::IMMEDIATELY,
+			'echo-pref-email-frequency-never' => EmailFrequency::NEVER,
+			'echo-pref-email-frequency-immediately' => EmailFrequency::IMMEDIATELY,
 		];
 		// Only show digest options if email batch is enabled
-		if ( $wgEchoEnableEmailBatch ) {
+		if ( $this->config->get( ConfigNames::EnableEmailBatch ) ) {
 			$freqOptions += [
-				'echo-pref-email-frequency-daily' => EchoEmailFrequency::DAILY_DIGEST,
-				'echo-pref-email-frequency-weekly' => EchoEmailFrequency::WEEKLY_DIGEST,
+				'echo-pref-email-frequency-daily' => EmailFrequency::DAILY_DIGEST,
+				'echo-pref-email-frequency-weekly' => EmailFrequency::WEEKLY_DIGEST,
 			];
 		}
 		$preferences['echo-email-frequency'] = [
 			'type' => 'select',
 			'label-message' => 'echo-pref-send-me',
+			// The following message is generated upstrem:
+			// * prefs-emailsettings
 			'section' => 'echo/emailsettings',
-			'options-messages' => $freqOptions
+			'options-messages' => $freqOptions,
 		];
 
 		$preferences['echo-dont-email-read-notifications'] = [
 			'type' => 'toggle',
 			'label-message' => 'echo-pref-dont-email-read-notifications',
+			// The following message is generated upstrem:
+			// * prefs-emailsettings
 			'section' => 'echo/emailsettings',
-			'hide-if' => [ 'OR', [ '===', 'echo-email-frequency', '-1' ], [ '===', 'echo-email-frequency', '0' ] ]
+			'hide-if' => [ 'OR', [ '===', 'echo-email-frequency', '-1' ], [ '===', 'echo-email-frequency', '0' ] ],
 		];
 
 		// Display information about the user's currently set email address
 		$prefsTitle = SpecialPage::getTitleFor( 'Preferences', false, 'mw-prefsection-echo' );
-		$link = MediaWikiServices::getInstance()->getLinkRenderer()->makeLink(
+		$link = $this->linkRenderer->makeLink(
 			SpecialPage::getTitleFor( 'ChangeEmail' ),
 			wfMessage( $user->getEmail() ? 'prefs-changeemail' : 'prefs-setemail' )->text(),
 			[],
 			[ 'returnto' => $prefsTitle->getFullText() ]
 		);
-		$permManager = MediaWikiServices::getInstance()->getPermissionManager();
-		$emailAddress = $user->getEmail() && $permManager->userHasRight( $user, 'viewmyprivateinfo' )
+		$emailAddress = $user->getEmail() && $this->permissionManager->userHasRight( $user, 'viewmyprivateinfo' )
 			? htmlspecialchars( $user->getEmail() ) : '';
-		if ( $permManager->userHasRight( $user, 'editmyprivateinfo' ) && self::isEmailChangeAllowed() ) {
+		if ( $this->permissionManager->userHasRight( $user, 'editmyprivateinfo' ) && $this->isEmailChangeAllowed() ) {
 			if ( $emailAddress === '' ) {
 				$emailAddress .= $link;
 			} else {
@@ -458,34 +339,38 @@ class Hooks implements
 			'raw' => true,
 			'default' => $emailAddress,
 			'label-message' => 'echo-pref-send-to',
-			'section' => 'echo/emailsettings'
+			// The following message is generated upstrem:
+			// * prefs-emailsettings
+			'section' => 'echo/emailsettings',
 		];
 
 		// Only show this option if html email is allowed, otherwise it is always plain text format
-		if ( $wgAllowHTMLEmail ) {
+		if ( $this->config->get( MainConfigNames::AllowHTMLEmail ) ) {
 			// Email format
 			$preferences['echo-email-format'] = [
 				'type' => 'select',
 				'label-message' => 'echo-pref-email-format',
+				// The following message is generated upstrem:
+				// * prefs-emailsettings
 				'section' => 'echo/emailsettings',
 				'options-messages' => [
-					'echo-pref-email-format-html' => EchoEmailFormat::HTML,
-					'echo-pref-email-format-plain-text' => EchoEmailFormat::PLAIN_TEXT,
-				]
+					'echo-pref-email-format-html' => EmailFormat::HTML,
+					'echo-pref-email-format-plain-text' => EmailFormat::PLAIN_TEXT,
+				],
 			];
 		}
 
 		// Sort notification categories by priority
 		$categoriesAndPriorities = [];
-		foreach ( $attributeManager->getInternalCategoryNames() as $category ) {
+		foreach ( $this->attributeManager->getInternalCategoryNames() as $category ) {
 			// See if the category should be hidden from preferences.
-			if ( !$attributeManager->isCategoryDisplayedInPreferences( $category ) ) {
+			if ( !$this->attributeManager->isCategoryDisplayedInPreferences( $category ) ) {
 				continue;
 			}
 
 			// See if user is eligible to receive this notification (per user group restrictions)
-			if ( $attributeManager->getCategoryEligibility( $user, $category ) ) {
-				$categoriesAndPriorities[$category] = $attributeManager->getCategoryPriority( $category );
+			if ( $this->attributeManager->getCategoryEligibility( $user, $category ) ) {
+				$categoriesAndPriorities[$category] = $this->attributeManager->getCategoryPriority( $category );
 			}
 		}
 		asort( $categoriesAndPriorities );
@@ -502,7 +387,11 @@ class Hooks implements
 
 		// Build the columns (notify types)
 		$columns = [];
-		foreach ( $wgEchoNotifiers as $notifierType => $notifierData ) {
+		foreach ( $this->config->get( ConfigNames::Notifiers ) as $notifierType => $notifierData ) {
+			// The following messages are generated here
+			// * echo-pref-web
+			// * echo-pref-email
+			// * echo-pref-push
 			$formatMessage = wfMessage( 'echo-pref-' . $notifierType )->escaped();
 			$columns[$formatMessage] = $notifierType;
 		}
@@ -510,24 +399,28 @@ class Hooks implements
 		// Build the rows (notification categories)
 		$rows = [];
 		$tooltips = [];
+		$notificationCategories = $this->config->get( ConfigNames::NotificationCategories );
 		foreach ( $validSortedCategories as $category ) {
-			$categoryMessage = wfMessage( 'echo-category-title-' . $category )->numParams( 1 )->escaped();
+			$categoryTitle = $this->attributeManager->getCategoryTitle( $category );
+			$categoryTooltip = $this->attributeManager->getCategoryTooltip( $category );
+
+			$categoryMessage = wfMessage( $categoryTitle )->numParams( 1 )->escaped();
 			$rows[$categoryMessage] = $category;
-			if ( isset( $wgEchoNotificationCategories[$category]['tooltip'] ) ) {
-				$tooltips[$categoryMessage] = wfMessage( $wgEchoNotificationCategories[$category]['tooltip'] )->text();
+			if ( $categoryTooltip ) {
+				$tooltips[$categoryMessage] = wfMessage( $categoryTooltip )->text();
 			}
 		}
 
 		// Figure out the individual exceptions in the matrix and make them disabled
 		$forceOptionsOff = $forceOptionsOn = [];
-		foreach ( $wgEchoNotifiers as $notifierType => $notifierData ) {
+		foreach ( $this->config->get( ConfigNames::Notifiers ) as $notifierType => $notifierData ) {
 			foreach ( $validSortedCategories as $category ) {
 				// See if this notify type is non-dismissable
-				if ( !$attributeManager->isNotifyTypeDismissableForCategory( $category, $notifierType ) ) {
+				if ( !$this->attributeManager->isNotifyTypeDismissableForCategory( $category, $notifierType ) ) {
 					$forceOptionsOn[] = "$notifierType-$category";
 				}
 
-				if ( !$attributeManager->isNotifyTypeAvailableForCategory( $category, $notifierType ) ) {
+				if ( !$this->attributeManager->isNotifyTypeAvailableForCategory( $category, $notifierType ) ) {
 					$forceOptionsOff[] = "$notifierType-$category";
 				}
 			}
@@ -535,13 +428,15 @@ class Hooks implements
 
 		$invalid = array_intersect( $forceOptionsOff, $forceOptionsOn );
 		if ( $invalid ) {
-			throw new MWException( sprintf(
+			throw new LogicException( sprintf(
 				'The following notifications are both forced and removed: %s',
 				implode( ', ', $invalid )
 			) );
 		}
 		$preferences['echo-subscriptions'] = [
 			'class' => HTMLCheckMatrix::class,
+			// The following message is generated upstrem:
+			// * prefs-echosubscriptions
 			'section' => 'echo/echosubscriptions',
 			'rows' => $rows,
 			'columns' => $columns,
@@ -551,20 +446,24 @@ class Hooks implements
 			'tooltips' => $tooltips,
 		];
 
-		if ( $wgEchoCrossWikiNotifications ) {
+		if ( $this->config->get( ConfigNames::CrossWikiNotifications ) ) {
 			$preferences['echo-cross-wiki-notifications'] = [
 				'type' => 'toggle',
 				'label-message' => 'echo-pref-cross-wiki-notifications',
-				'section' => 'echo/echocrosswiki'
+				// The following message is generated upstrem:
+				// * prefs-echocrosswiki
+				'section' => 'echo/echocrosswiki',
 			];
 		}
 
-		if ( $wgEchoPollForUpdates ) {
+		if ( $this->config->get( ConfigNames::PollForUpdates ) ) {
 			$preferences['echo-show-poll-updates'] = [
 				'type' => 'toggle',
 				'label-message' => 'echo-pref-show-poll-updates',
 				'help-message' => 'echo-pref-show-poll-updates-help',
-				'section' => 'echo/echopollupdates'
+				// The following message is generated upstrem:
+				// * prefs-echopollupdates
+				'section' => 'echo/echopollupdates',
 			];
 		}
 
@@ -575,31 +474,38 @@ class Hooks implements
 		// Otherwise, that preference could be lost entirely. This hiding logic
 		// is not abstracted since there are only three preferences in core
 		// that are potentially made obsolete by Echo.
-		if ( isset( $wgEchoNotifications['edit-user-talk'] ) ) {
+		$notifications = $this->config->get( ConfigNames::Notifications );
+		if ( isset( $notifications['edit-user-talk'] ) ) {
 			$preferences['enotifusertalkpages']['type'] = 'hidden';
 			unset( $preferences['enotifusertalkpages']['section'] );
 		}
-		if ( $wgEchoWatchlistNotifications && isset( $wgEchoNotifications['watchlist-change'] ) ) {
+		if ( $this->config->get( ConfigNames::WatchlistNotifications ) &&
+			isset( $notifications['watchlist-change'] )
+		) {
 			$preferences['enotifwatchlistpages']['type'] = 'hidden';
 			unset( $preferences['enotifusertalkpages']['section'] );
 			$preferences['enotifminoredits']['type'] = 'hidden';
 			unset( $preferences['enotifminoredits']['section'] );
 		}
 
-		if ( $wgEchoPerUserBlacklist ) {
+		if ( $this->config->get( ConfigNames::PerUserBlacklist ) ) {
 			$preferences['echo-notifications-blacklist'] = [
 				'type' => 'usersmultiselect',
 				'label-message' => 'echo-pref-notifications-blacklist',
+				// The following message is generated upstrem:
+				// * prefs-blocknotificationslist
 				'section' => 'echo/blocknotificationslist',
 				'filter' => MultiUsernameFilter::class,
 			];
 			$preferences['echo-notifications-page-linked-title-muted-list'] = [
 				'type' => 'titlesmultiselect',
 				'label-message' => 'echo-pref-notifications-page-linked-title-muted-list',
+				// The following message is generated upstrem:
+				// * prefs-mutedpageslist
 				'section' => 'echo/mutedpageslist',
 				'showMissing' => false,
 				'excludeDynamicNamespaces' => true,
-				'filter' => new MultiTitleFilter()
+				'filter' => new MultiTitleFilter(),
 			];
 		}
 	}
@@ -617,9 +523,8 @@ class Hooks implements
 	 * Test whether email address change is supposed to be allowed
 	 * @return bool
 	 */
-	private static function isEmailChangeAllowed() {
-		return MediaWikiServices::getInstance()->getAuthManager()
-			->allowsPropertyChange( 'emailaddress' );
+	private function isEmailChangeAllowed() {
+		return $this->authManager->allowsPropertyChange( 'emailaddress' );
 	}
 
 	/**
@@ -838,8 +743,7 @@ class Hooks implements
 	 * @param array $oldUGMs
 	 * @param array $newUGMs
 	 */
-	public function onUserGroupsChanged( $userId, $add, $remove, $performer,
-		$reason, $oldUGMs, $newUGMs ) {
+	public function onUserGroupsChanged( $userId, $add, $remove, $performer, $reason, $oldUGMs, $newUGMs ) {
 		if ( !$performer ) {
 			// TODO: Implement support for autopromotion
 			return;
@@ -850,7 +754,7 @@ class Hooks implements
 			return;
 		}
 
-		$user = MediaWikiServices::getInstance()->getUserFactory()->newFromUserIdentity( $userId );
+		$user = $this->userFactory->newFromUserIdentity( $userId );
 
 		if ( $user->equals( $performer ) ) {
 			// Don't notify for self changes
@@ -872,31 +776,22 @@ class Hooks implements
 		if ( $expiryChanged ) {
 			// use a separate notification for these, so the notification text doesn't
 			// get too long
-			Event::create(
-				[
-					'type' => 'user-rights',
-					'extra' => [
-						'user' => $user->getId(),
-						'expiry-changed' => $expiryChanged,
-						'reason' => $reason,
-					],
-					'agent' => $performer,
-				]
+			//
+			$notification = UserRightsNotification::newForExpiryChanged(
+				$user, $performer, $reason, $expiryChanged
+			);
+
+			$this->notificationService->notify(
+				$notification, new RecipientSet( [ $user ] )
 			);
 		}
 
 		if ( $reallyAdded || $remove ) {
-			Event::create(
-				[
-					'type' => 'user-rights',
-					'extra' => [
-						'user' => $user->getId(),
-						'add' => $reallyAdded,
-						'remove' => $remove,
-						'reason' => $reason,
-					],
-					'agent' => $performer,
-				]
+			$notification = UserRightsNotification::newForRightsChange(
+				$user, $performer, $reason, $reallyAdded, $remove
+			);
+			$this->notificationService->notify(
+				$notification, new RecipientSet( [ $user ] )
 			);
 		}
 	}
@@ -916,13 +811,16 @@ class Hooks implements
 			}
 		}
 
-		$namespaceInfo = MediaWikiServices::getInstance()->getNamespaceInfo();
+		// Import should not trigger link notification (T381125)
+		if ( $linksUpdate->getCauseAction() === 'page-import' ) {
+			return;
+		}
 
 		// Handle only
 		// 1. content namespace pages &&
 		// 2. non-transcluding pages &&
 		// 3. non-redirect pages
-		if ( !$namespaceInfo->isContent( $linksUpdate->getTitle()->getNamespace() )
+		if ( !$this->namespaceInfo->isContent( $linksUpdate->getTitle()->getNamespace() )
 			|| !$linksUpdate->isRecursive() || $linksUpdate->getTitle()->isRedirect()
 		) {
 			return;
@@ -931,6 +829,9 @@ class Hooks implements
 		$revRecord = $linksUpdate->getRevisionRecord();
 		$revid = $revRecord ? $revRecord->getId() : null;
 		$user = $revRecord ? $revRecord->getUser() : null;
+		if ( $user && $user->getName() === User::MAINTENANCE_SCRIPT_USER ) {
+			$user = null;
+		}
 
 		// link notification is boundless as you can include infinite number of links in a page
 		// db insert is expensive, limit it to a reasonable amount, we can increase this limit
@@ -938,13 +839,19 @@ class Hooks implements
 		$max = 10;
 		// Only create notifications for links to content namespace pages
 		// @Todo - use one big insert instead of individual insert inside foreach loop
-		foreach ( $linksUpdate->getAddedLinks() as $title ) {
-			if ( $namespaceInfo->isContent( $title->getNamespace() ) ) {
+		foreach ( $linksUpdate->getPageReferenceIterator( 'pagelinks', LinksTable::INSERTED ) as $pageReference ) {
+			if ( $this->namespaceInfo->isContent( $pageReference->getNamespace() ) ) {
+				$title = Title::newFromPageReference( $pageReference );
 				if ( $title->isRedirect() ) {
 					continue;
 				}
 
 				$linkFromPageId = $linksUpdate->getTitle()->getArticleID();
+				// T318523: Don't send page-linked notifications for pages created by bot users.
+				$articleAuthor = UserLocator::getArticleAuthorByArticleId( $title->getArticleID() );
+				if ( $articleAuthor && $articleAuthor->isBot() ) {
+					continue;
+				}
 				Event::create( [
 					'type' => 'page-linked',
 					'title' => $title,
@@ -953,7 +860,7 @@ class Hooks implements
 						'target-page' => $linkFromPageId,
 						'link-from-page-id' => $linkFromPageId,
 						'revid' => $revid,
-					]
+					],
 				] );
 				$max--;
 			}
@@ -979,7 +886,7 @@ class Hooks implements
 			return;
 		}
 
-		if ( self::shouldDisplayTalkAlert( $user, $out->getTitle() ) ) {
+		if ( $this->shouldDisplayTalkAlert( $user, $out->getTitle() ) ) {
 			// Load the module for the Orange alert
 			$out->addModuleStyles( 'ext.echo.styles.alert' );
 		}
@@ -989,15 +896,14 @@ class Hooks implements
 		// Load the styles for the Notifications badge
 		$out->addModuleStyles( [
 			'ext.echo.styles.badge',
-			'oojs-ui.styles.icons-alerts'
+			'oojs-ui.styles.icons-alerts',
 		] );
 	}
 
-	private static function processMarkAsRead( User $user, WebRequest $request, Title $title ) {
-		global $wgEchoCrossWikiNotifications;
+	private function processMarkAsRead( User $user, WebRequest $request, Title $title ): array {
 		$subtractions = [
-			EchoAttributeManager::ALERT => 0,
-			EchoAttributeManager::MESSAGE => 0
+			AttributeManager::ALERT => 0,
+			AttributeManager::MESSAGE => 0,
 		];
 
 		// Attempt to mark a notification as read when visiting a page
@@ -1015,7 +921,8 @@ class Hooks implements
 		// Attempt to mark as read the event IDs in the ?markasread= parameter, if present
 		$markAsReadIds = array_filter( explode( '|', $request->getText( 'markasread' ) ) );
 		$markAsReadWiki = $request->getText( 'markasreadwiki', WikiMap::getCurrentWikiId() );
-		$markAsReadLocal = !$wgEchoCrossWikiNotifications || $markAsReadWiki === WikiMap::getCurrentWikiId();
+		$markAsReadLocal = !$this->config->get( ConfigNames::CrossWikiNotifications ) ||
+			$markAsReadWiki === WikiMap::getCurrentWikiId();
 		if ( $markAsReadIds ) {
 			if ( $markAsReadLocal ) {
 				// gather the IDs that we didn't already find with target_pages
@@ -1042,7 +949,7 @@ class Hooks implements
 			} else {
 				$markAsReadIds = array_map( 'intval', $markAsReadIds );
 				// Look up the notifications on the foreign wiki
-				$notifUser = MWEchoNotifUser::newFromUser( $user );
+				$notifUser = NotifUser::newFromUser( $user );
 				$notifInfo = $notifUser->getForeignNotificationInfo( $markAsReadIds, $markAsReadWiki, $request );
 				foreach ( $notifInfo as $id => $info ) {
 					$subtractions[$info['section']]++;
@@ -1051,7 +958,7 @@ class Hooks implements
 				// Schedule a deferred update to mark these notifications as read on the foreign wiki
 				DeferredUpdates::addCallableUpdate(
 					static function () use ( $user, $markAsReadIds, $markAsReadWiki, $request ) {
-						$notifUser = MWEchoNotifUser::newFromUser( $user );
+						$notifUser = NotifUser::newFromUser( $user );
 						$notifUser->markReadForeign( $markAsReadIds, $markAsReadWiki, $request );
 					}
 				);
@@ -1061,10 +968,12 @@ class Hooks implements
 		// Schedule a deferred update to mark local target_page and ?markasread= notifications as read
 		if ( $eventIds ) {
 			DeferredUpdates::addCallableUpdate( static function () use ( $user, $eventIds ) {
-				$notifUser = MWEchoNotifUser::newFromUser( $user );
+				$notifUser = NotifUser::newFromUser( $user );
 				$notifUser->markRead( $eventIds );
 			} );
 		}
+
+		$subtractions[AttributeManager::ALL] = array_sum( $subtractions );
 
 		return $subtractions;
 	}
@@ -1080,10 +989,8 @@ class Hooks implements
 	 * @param Title $title
 	 * @return bool
 	 */
-	private static function shouldDisplayTalkAlert( $user, $title ) {
-		$userHasNewMessages = MediaWikiServices::getInstance()
-			->getTalkPageNotificationManager()
-			->userHasNewMessages( $user );
+	private function shouldDisplayTalkAlert( $user, $title ) {
+		$userHasNewMessages = $this->talkPageNotificationManager->userHasNewMessages( $user );
 
 		return $userHasNewMessages && !$user->getTalkPage()->equals( $title );
 	}
@@ -1105,92 +1012,79 @@ class Hooks implements
 		$title = $skinTemplate->getTitle();
 		$out = $skinTemplate->getOutput();
 
-		$subtractions = self::processMarkAsRead( $user, $out->getRequest(), $title );
-
-		// Add a "My notifications" item to personal URLs
-		$notifUser = MWEchoNotifUser::newFromUser( $user );
-		$msgCount = $notifUser->getMessageCount() - $subtractions[EchoAttributeManager::MESSAGE];
-		$alertCount = $notifUser->getAlertCount() - $subtractions[EchoAttributeManager::ALERT];
-		// But make sure we never show a negative number (T130853)
-		$msgCount = max( 0, $msgCount );
-		$alertCount = max( 0, $alertCount );
-
-		$msgNotificationTimestamp = $notifUser->getLastUnreadMessageTime();
-		$alertNotificationTimestamp = $notifUser->getLastUnreadAlertTime();
-
-		$seenTime = EchoSeenTime::newFromUser( $user );
-		if ( $title->isSpecial( 'Notifications' ) ) {
-			// If this is the Special:Notifications page, seenTime to now
-			$seenTime->setTime( wfTimestamp( TS_MW ), EchoAttributeManager::ALL );
-		}
-		$seenAlertTime = $seenTime->getTime( 'alert', TS_ISO_8601 );
-		$seenMsgTime = $seenTime->getTime( 'message', TS_ISO_8601 );
-
-		$out->addJsConfigVars( 'wgEchoSeenTime', [
-			'alert' => $seenAlertTime,
-			'notice' => $seenMsgTime,
-		] );
-
-		$msgFormattedCount = NotificationController::formatNotificationCount( $msgCount );
-		$alertFormattedCount = NotificationController::formatNotificationCount( $alertCount );
-
-		$url = SpecialPage::getTitleFor( 'Notifications' )->getLocalURL();
+		$subtractions = $this->processMarkAsRead( $user, $out->getRequest(), $title );
 
 		$skinName = strtolower( $skinTemplate->getSkinName() );
-		$isMinervaSkin = $skinName === 'minerva';
 		// HACK: inverted icons only work in the "MediaWiki" OOUI theme
 		// Avoid flashes in skins that don't use it (T111821)
 		$out::setupOOUI( $skinName, $out->getLanguage()->getDir() );
-		$bellIconClass = $isMinervaSkin ? 'oo-ui-icon-bellOutline' : 'oo-ui-icon-bell';
 
-		$msgLinkClasses = [ "mw-echo-notifications-badge", "mw-echo-notification-badge-nojs","oo-ui-icon-tray" ];
-		$alertLinkClasses = [ "mw-echo-notifications-badge", "mw-echo-notification-badge-nojs", $bellIconClass ];
+		// Add notifications items to personal URLs
+		// (On mobile, they're combined into one for reasons lost to mists of time)
+		// TODO: Make this a skin option (T299229), and remove other Minerva special-cases below.
+		$isMobile = ExtensionRegistry::getInstance()->isLoaded( 'MobileFrontend' ) &&
+			// @phan-suppress-next-line PhanUndeclaredClassMethod
+			MobileContext::singleton()->shouldDisplayMobileView();
+		$sections = $skinName === 'minerva' && $isMobile
+			? [ AttributeManager::ALL ]
+			: [ AttributeManager::ALERT, AttributeManager::MESSAGE ];
 
+		$notifUser = NotifUser::newFromUser( $user );
+		$seenTime = SeenTime::newFromUser( $user );
+		if ( $title->isSpecial( 'Notifications' ) ) {
+			// If this is the Special:Notifications page, seenTime to now
+			$seenTime->setTime( wfTimestamp( TS_MW ), AttributeManager::ALL );
+		}
+
+		$iconsClasses = [
+			AttributeManager::ALERT => 'oo-ui-icon-bell',
+			AttributeManager::MESSAGE => 'oo-ui-icon-tray',
+			AttributeManager::ALL => 'oo-ui-icon-bellOutline',
+		];
 		$hasUnseen = false;
-		if (
-			// no unread notifications
-			$msgCount !== 0 &&
-			// should already always be false if count === 0
-			$msgNotificationTimestamp !== false &&
-			// there are no unseen notifications
-			( $seenMsgTime === null ||
-				$seenMsgTime < $msgNotificationTimestamp->getTimestamp( TS_ISO_8601 ) )
-		) {
-			$msgLinkClasses[] = 'mw-echo-unseen-notifications';
-			$hasUnseen = true;
-		} elseif ( $msgCount === 0 ) {
-			$msgLinkClasses[] = 'mw-echo-notifications-badge-all-read';
+		$counts = $notifTimes = $seenTimes = $formattedCounts = $linksClasses = [];
+		foreach ( $sections as $section ) {
+			$counts[$section] = $notifUser->getNotificationCount( $section ) - $subtractions[$section];
+			// But make sure we never show a negative number (T130853)
+			$counts[$section] = max( 0, $counts[$section] );
+
+			$notifTimes[$section] = $notifUser->getLastUnreadNotificationTime( $section );
+			$seenTimes[$section] = $seenTime->getTime( $section, TS_ISO_8601 );
+
+			$formattedCounts[$section] = NotificationController::formatNotificationCount( $counts[$section] );
+
+			$linksClasses[$section] = [ "mw-echo-notifications-badge", "mw-echo-notification-badge-nojs" ];
+			if ( $skinName !== 'minerva' ) {
+				$linksClasses[$section][] = $iconsClasses[$section];
+			}
+
+			if (
+				// no unread notifications
+				$counts[$section] !== 0 &&
+				// should already always be false if count === 0
+				$notifTimes[$section] !== false &&
+				// all notifications have already been seen
+				( $seenTimes[$section] === null ||
+					$seenTimes[$section] < $notifTimes[$section]->getTimestamp( TS_ISO_8601 ) )
+			) {
+				$linksClasses[$section][] = 'mw-echo-unseen-notifications';
+				$hasUnseen = true;
+			} elseif ( $counts[$section] === 0 ) {
+				$linksClasses[$section][] = 'mw-echo-notifications-badge-all-read';
+			}
+
+			if ( $counts[$section] > NotifUser::MAX_BADGE_COUNT ) {
+				$linksClasses[$section][] = 'mw-echo-notifications-badge-long-label';
+			}
 		}
 
-		if ( $msgCount > MWEchoNotifUser::MAX_BADGE_COUNT ) {
-			$msgLinkClasses[] = 'mw-echo-notifications-badge-long-label';
-		}
-
-		if (
-			// no unread notifications
-			$alertCount !== 0 &&
-			// should already always be false if count === 0
-			$alertNotificationTimestamp !== false &&
-			// all notifications have already been seen
-			( $seenAlertTime === null ||
-				$seenAlertTime < $alertNotificationTimestamp->getTimestamp( TS_ISO_8601 ) )
-		) {
-			$alertLinkClasses[] = 'mw-echo-unseen-notifications';
-			$hasUnseen = true;
-		} elseif ( $alertCount === 0 ) {
-			$alertLinkClasses[] = 'mw-echo-notifications-badge-all-read';
-		}
-
-		if ( $alertCount > MWEchoNotifUser::MAX_BADGE_COUNT ) {
-			$alertLinkClasses[] = 'mw-echo-notifications-badge-long-label';
-		}
+		$out->addJsConfigVars( 'wgEchoSeenTime', $seenTimes );
 
 		$mytalk = $links['user-menu']['mytalk'] ?? false;
 		if (
 			$mytalk &&
-			self::shouldDisplayTalkAlert( $user, $title ) &&
-			MediaWikiServices::getInstance()
-				->getHookContainer()->run( 'BeforeDisplayOrangeAlert', [ $user, $title ] )
+			$this->shouldDisplayTalkAlert( $user, $title ) &&
+			( new HookRunner( $this->hookContainer ) )->onBeforeDisplayOrangeAlert( $user, $title )
 		) {
 			// Create new talk alert inheriting from the talk link data.
 			$links['notifications']['talk-alert'] = array_merge(
@@ -1204,7 +1098,7 @@ class Hooks implements
 					'text' => $skinTemplate->msg( 'echo-new-messages' )->text(),
 					'class' => [ 'mw-echo-alert' ],
 					// unset icon
-					'icon' => '',
+					'icon' => null,
 				]
 			);
 
@@ -1221,92 +1115,74 @@ class Hooks implements
 			}
 		}
 
-		$links['notifications']['notifications-alert'] = [
-			'href' => $url,
-			'text' => $skinTemplate->msg( 'echo-notification-alert', $alertCount )->text(),
-			'active' => ( $url == $title->getLocalURL() ),
-			'link-class' => $alertLinkClasses,
-			'icon' => 'bell',
-			'data' => [
-				'event-name' => 'ui.notifications',
-				'counter-num' => $alertCount,
-				'counter-text' => $alertFormattedCount,
-			],
-			// This item used to be part of personal tools, and much CSS relies on it using this id.
-			'id' => 'pt-notifications-alert',
+		$keys = [
+			AttributeManager::ALERT => 'notifications-alert',
+			AttributeManager::MESSAGE => 'notifications-notice',
+			AttributeManager::ALL => 'notifications',
 		];
-
-		$links['notifications']['notifications-notice'] = [
-			'href' => $url,
-			'text' => $skinTemplate->msg( 'echo-notification-notice', $msgCount )->text(),
-			'active' => ( $url == $title->getLocalURL() ),
-			'link-class' => $msgLinkClasses,
-			'icon' => 'tray',
-			'data' => [
-				'counter-num' => $msgCount,
-				'counter-text' => $msgFormattedCount,
-			],
-			// This item used to be part of personal tools, and much CSS relies on it using this id.
-			'id' => 'pt-notifications-notice',
+		$messages = [
+			AttributeManager::ALERT => MessageValue::new( 'echo-notification-alert' ),
+			AttributeManager::MESSAGE => MessageValue::new( 'echo-notification-notice' ),
+			AttributeManager::ALL => MessageValue::new( 'echo-notification-all' ),
 		];
+		$icons = [
+			AttributeManager::ALERT => 'bell',
+			AttributeManager::MESSAGE => 'tray',
+			AttributeManager::ALL => 'bellOutline',
+		];
+		// This item used to be part of personal tools, and much CSS relies on it using this id.
+		$ids = [
+			AttributeManager::ALERT => 'pt-notifications-alert',
+			AttributeManager::MESSAGE => 'pt-notifications-notice',
+			AttributeManager::ALL => 'pt-notifications',
+		];
+		$url = SpecialPage::getTitleFor( 'Notifications' )->getLocalURL();
+		foreach ( $sections as $section ) {
+			$links['notifications'][$keys[$section]] = [
+				'href' => $url,
+				'text' => $skinTemplate->msg( $messages[$section] )->params( $counts[$section] )->text(),
+				'active' => ( $url == $title->getLocalURL() ),
+				'link-class' => $linksClasses[$section],
+				'icon' => $icons[$section],
+				'data' => [
+					'mw-notifications-section' => $section,
+					'badge-icon' => $icons[$section],
+					// FIXME: What is this for and why is it like this?
+					'event-name' => $section === AttributeManager::MESSAGE ? null : 'ui.notifications',
+					'counter-num' => $counts[$section],
+					'counter-text' => $formattedCounts[$section],
+				],
+				'id' => $ids[$section],
+			];
+		}
 
 		if ( $hasUnseen ) {
 			// Record that the user is going to see an indicator that they have unseen notifications
 			// This is part of tracking how likely users are to click a badge with unseen notifications.
 			// The other part is the 'echo.unseen.click' counter, see ext.echo.init.js.
-			MediaWikiServices::getInstance()->getStatsdDataFactory()->increment( 'echo.unseen' );
+			// TODO: remove the dedicated Graphite metric counter.MediaWiki.echo.unseen.click once
+			// dashboard consuming Prometheus is setup, T381607
+			$this->statsFactory->getCounter( 'unseen_total' )
+				->copyToStatsdAt( 'echo.unseen' )
+				->increment();
+
+			$wiki = WikiMap::getCurrentWikiId();
+			$this->statsFactory->getCounter( 'unseen_impression_total' )
+				->setLabel( 'wiki', $wiki )
+				->setLabel( 'user_type', $this->getUserTypeForStats( $user ) )
+				->increment();
 		}
 	}
 
-	/**
-	 * Handler for AbortTalkPageEmailNotification hook.
-	 * @see https://www.mediawiki.org/wiki/Manual:Hooks/AbortTalkPageEmailNotification
-	 * @param User $targetUser
-	 * @param Title $title
-	 * @return bool
-	 */
-	public function onAbortTalkPageEmailNotification( $targetUser, $title ) {
-		global $wgEchoNotifications;
-
-		// Send legacy talk page email notification if
-		// 1. echo is disabled for them or
-		// 2. echo talk page notification is disabled
-		if ( !isset( $wgEchoNotifications['edit-user-talk'] ) ) {
-			// Legacy talk page email notification
-			return true;
+	private function getUserTypeForStats( User $user ): string {
+		if ( $user->isAnon() ) {
+			return 'ip';
+		} elseif ( $user->isTemp() ) {
+			return 'temp';
+		} elseif ( $user->isNamed() ) {
+			return 'registered';
 		}
-
-		// Echo talk page email notification
-		return false;
-	}
-
-	/**
-	 * Handler for AbortWatchlistEmailNotification hook.
-	 * @see https://www.mediawiki.org/wiki/Manual:Hooks/AbortWatchlistEmailNotification
-	 * @param User $targetUser
-	 * @param Title $title
-	 * @param EmailNotification $emailNotification The email notification object that sends non-echo notifications
-	 * @return bool
-	 */
-	public function onSendWatchlistEmailNotification( $targetUser, $title, $emailNotification ) {
-		global $wgEchoNotifications, $wgEchoWatchlistNotifications;
-		if ( $wgEchoWatchlistNotifications && isset( $wgEchoNotifications["watchlist-change"] ) ) {
-			// Let echo handle watchlist notifications entirely
-			return false;
-		}
-		// If a user is watching his/her own talk page, do not send talk page watchlist
-		// email notification if the user is receiving Echo talk page notification
-		if ( $title->isTalkPage() && $targetUser->getTalkPage()->equals( $title ) ) {
-			$attributeManager = EchoServices::getInstance()->getAttributeManager();
-			$events = $attributeManager->getUserEnabledEvents( $targetUser, 'email' );
-			if ( in_array( 'edit-user-talk', $events ) ) {
-				// Do not send watchlist email notification, the user will receive an Echo notification
-				return false;
-			}
-		}
-
-		// Proceed to send watchlist email notification
-		return true;
+		return 'unknown';
 	}
 
 	/**
@@ -1316,20 +1192,20 @@ class Hooks implements
 	public function onOutputPageCheckLastModified( &$modifiedTimes, $out ) {
 		$req = $out->getRequest();
 		if ( $req->getRawVal( 'action' ) === 'raw' || $req->getRawVal( 'action' ) === 'render' ) {
-			// Optimisation: Avoid expensive EchoSeenTime compute on non-skin responses (T279213)
+			// Optimisation: Avoid expensive SeenTime compute on non-skin responses (T279213)
 			return;
 		}
 
 		$user = $out->getUser();
 		if ( $user->isRegistered() ) {
-			$notifUser = MWEchoNotifUser::newFromUser( $user );
+			$notifUser = NotifUser::newFromUser( $user );
 			$lastUpdate = $notifUser->getGlobalUpdateTime();
 			if ( $lastUpdate !== false ) {
 				$modifiedTimes['notifications-global'] = $lastUpdate;
 			}
 
-			$modifiedTimes['notifications-seen-alert'] = EchoSeenTime::newFromUser( $user )->getTime( 'alert' );
-			$modifiedTimes['notifications-seen-message'] = EchoSeenTime::newFromUser( $user )->getTime( 'message' );
+			$modifiedTimes['notifications-seen-alert'] = SeenTime::newFromUser( $user )->getTime( 'alert' );
+			$modifiedTimes['notifications-seen-message'] = SeenTime::newFromUser( $user )->getTime( 'message' );
 		}
 	}
 
@@ -1349,13 +1225,11 @@ class Hooks implements
 	 *     or true to allow the new messages alert
 	 */
 	public function onGetNewMessagesAlert( &$newMessagesAlert, $newtalks, $user, $out ) {
-		global $wgEchoNotifications;
-
 		// If the user has the notifications flyout turned on and is receiving
 		// notifications for talk page messages, disable the new messages alert.
 		if ( $user->isRegistered()
-			&& isset( $wgEchoNotifications['edit-user-talk'] )
-			&& MWHooks::run( 'EchoCanAbortNewMessagesAlert' )
+			&& isset( $this->config->get( ConfigNames::Notifications )['edit-user-talk'] )
+			&& ( new HookRunner( $this->hookContainer ) )->onEchoCanAbortNewMessagesAlert()
 		) {
 			// hide new messages alert
 			return false;
@@ -1422,7 +1296,7 @@ class Hooks implements
 					// update runs (T318081)
 					return;
 				}
-				MWEchoNotifUser::newFromUser( $user )->resetNotificationCount();
+				NotifUser::newFromUser( $user )->resetNotificationCount();
 			} );
 		}
 	}
@@ -1431,13 +1305,13 @@ class Hooks implements
 	 * Some of Echo's subscription user preferences are mapped to existing user preferences defined in
 	 * core MediaWiki. This returns the map of Echo preference names to core preference names.
 	 *
+	 * @param Config $config
 	 * @return array
 	 */
-	public static function getVirtualUserOptions() {
-		global $wgEchoWatchlistNotifications;
+	public static function getVirtualUserOptions( Config $config ) {
 		$options = [];
 		$options['echo-subscriptions-email-edit-user-talk'] = 'enotifusertalkpages';
-		if ( $wgEchoWatchlistNotifications ) {
+		if ( $config->get( ConfigNames::WatchlistNotifications ) ) {
 			$options['echo-subscriptions-email-watchlist'] = 'enotifwatchlistpages';
 			$options['echo-subscriptions-email-minor-watchlist'] = 'enotifminoredits';
 		}
@@ -1451,7 +1325,7 @@ class Hooks implements
 	 * @param array &$options Options can be modified
 	 */
 	public function onLoadUserOptions( UserIdentity $user, &$options ): void {
-		foreach ( self::getVirtualUserOptions() as $echoPref => $mwPref ) {
+		foreach ( self::getVirtualUserOptions( $this->config ) as $echoPref => $mwPref ) {
 			// Use the existing core option's value for the Echo option
 			if ( isset( $options[ $mwPref ] ) ) {
 				$options[ $echoPref ] = $options[ $mwPref ];
@@ -1467,7 +1341,7 @@ class Hooks implements
 	 * @param array $originalOptions
 	 */
 	public function onSaveUserOptions( UserIdentity $user, array &$modifiedOptions, array $originalOptions ) {
-		foreach ( self::getVirtualUserOptions() as $echoPref => $mwPref ) {
+		foreach ( self::getVirtualUserOptions( $this->config ) as $echoPref => $mwPref ) {
 			// Save virtual option values in corresponding real option values
 			if ( isset( $modifiedOptions[ $echoPref ] ) ) {
 				$modifiedOptions[ $mwPref ] = $modifiedOptions[ $echoPref ];
@@ -1506,7 +1380,7 @@ class Hooks implements
 	public function onUserClearNewTalkNotification( $user, $oldid ) {
 		if ( $user->isRegistered() ) {
 			DeferredUpdates::addCallableUpdate( static function () use ( $user ) {
-				MWEchoNotifUser::newFromUser( $user )->clearUserTalkNotifications();
+				NotifUser::newFromUser( $user )->clearUserTalkNotifications();
 			} );
 		}
 	}
@@ -1532,8 +1406,7 @@ class Hooks implements
 			$autoFooter = "\n\n-- \n" . wfMessage( 'emailuserfooter', $from->name, $address->name )
 				->inContentLanguage()->text();
 			$textWithoutFooter = preg_replace( '/' . preg_quote( $autoFooter, '/' ) . '$/', '', $text );
-			$preview = MediaWikiServices::getInstance()->getContentLanguage()
-				->truncateForVisual( $textWithoutFooter, 125 );
+			$preview = $this->contentLanguage->truncateForVisual( $textWithoutFooter, 125 );
 		} else {
 			$preview = $subject;
 		}
@@ -1541,162 +1414,24 @@ class Hooks implements
 		Event::create( [
 			'type' => 'emailuser',
 			'extra' => [
-				'to-user-id' => $userTo->getId(),
 				'preview' => $preview,
 			],
 			'agent' => $userFrom,
-		] );
-	}
-
-	/**
-	 * For integration with the UserMerge extension.
-	 *
-	 * @param array &$updateFields
-	 */
-	public static function onUserMergeAccountFields( &$updateFields ) {
-		// array( tableName, idField, textField )
-		$dbw = MWEchoDbFactory::newFromDefault()->getEchoDb( DB_PRIMARY );
-		$updateFields[] = [ 'echo_event', 'event_agent_id', 'db' => $dbw ];
-		$updateFields[] = [ 'echo_notification', 'notification_user', 'db' => $dbw, 'options' => [ 'IGNORE' ] ];
-		$updateFields[] = [ 'echo_email_batch', 'eeb_user_id', 'db' => $dbw, 'options' => [ 'IGNORE' ] ];
-	}
-
-	public static function onMergeAccountFromTo( User &$oldUser, User &$newUser ) {
-		$method = __METHOD__;
-		DeferredUpdates::addCallableUpdate( static function () use ( $oldUser, $newUser, $method ) {
-			if ( $newUser->isRegistered() ) {
-				// Select notifications that are now sent to the same user
-				$dbw = MWEchoDbFactory::newFromDefault()->getEchoDb( DB_PRIMARY );
-				$attributeManager = EchoServices::getInstance()->getAttributeManager();
-				$selfIds = $dbw->selectFieldValues(
-					[ 'echo_notification', 'echo_event' ],
-					'event_id',
-					[
-						'notification_user' => $newUser->getId(),
-						'notification_event = event_id',
-						'notification_user = event_agent_id',
-						'event_type NOT IN (' . $dbw->makeList( $attributeManager->getNotifyAgentEvents() ) . ')'
-					],
-					$method
-				) ?: [];
-
-				// Select newer welcome notification(s)
-				$welcomeIds = $dbw->selectFieldValues(
-					[ 'echo_notification', 'echo_event' ],
-					'event_id',
-					[
-						'notification_user' => $newUser->getId(),
-						'notification_event = event_id',
-						'event_type' => 'welcome',
-					],
-					$method,
-					[
-						'ORDER BY' => 'notification_timestamp ASC',
-						'OFFSET' => 1,
-					]
-				) ?: [];
-
-				// Select newer milestone notifications (per milestone level)
-				$counts = [];
-				$thankYouIds = [];
-				$thankYouRows = $dbw->select(
-					[ 'echo_notification', 'echo_event' ],
-					Event::selectFields(),
-					[
-						'notification_user' => $newUser->getId(),
-						'notification_event = event_id',
-						'event_type' => 'thank-you-edit',
-					],
-					$method,
-					[ 'ORDER BY' => 'notification_timestamp ASC' ]
-				) ?: [];
-				foreach ( $thankYouRows as $row ) {
-					$event = Event::newFromRow( $row );
-					$editCount = $event ? $event->getExtraParam( 'editCount' ) : null;
-					if ( $editCount ) {
-						if ( isset( $counts[$editCount] ) ) {
-							$thankYouIds[] = $row->event_id;
-						} else {
-							$counts[$editCount] = true;
-						}
-					}
-				}
-
-				// Delete notifications
-				$ids = array_merge( $selfIds, $welcomeIds, $thankYouIds );
-				if ( $ids !== [] ) {
-					$dbw->delete(
-						'echo_notification',
-						[
-							'notification_user' => $newUser->getId(),
-							'notification_event' => $ids
-						],
-						$method
-					);
-				}
-			}
-
-			MWEchoNotifUser::newFromUser( $oldUser )->resetNotificationCount();
-			if ( $newUser->isRegistered() ) {
-				MWEchoNotifUser::newFromUser( $newUser )->resetNotificationCount();
-			}
-		} );
-	}
-
-	public static function onUserMergeAccountDeleteTables( &$tables ) {
-		$dbw = MWEchoDbFactory::newFromDefault()->getEchoDb( DB_PRIMARY );
-		$tables['echo_notification'] = [ 'notification_user', 'db' => $dbw ];
-		$tables['echo_email_batch'] = [ 'eeb_user_id', 'db' => $dbw ];
+		], new RecipientSet( $userTo ) );
 	}
 
 	/**
 	 * Sets custom login message for redirect from notification page
-	 *
-	 * @param array &$messages
 	 */
 	public function onLoginFormValidErrorMessages( array &$messages ) {
 		$messages[] = 'echo-notification-loginrequired';
 	}
 
-	public static function getConfigVars( RL\Context $context, Config $config ) {
+	public static function getConfigVars( RL\Context $context, Config $config ): array {
 		return [
-			'EchoMaxNotificationCount' => MWEchoNotifUser::MAX_BADGE_COUNT,
-			'EchoPollForUpdates' => $config->get( 'EchoPollForUpdates' )
+			'EchoMaxNotificationCount' => NotifUser::MAX_BADGE_COUNT,
+			'EchoPollForUpdates' => $config->get( ConfigNames::PollForUpdates ),
 		];
-	}
-
-	public static function getLoggerConfigVars( RL\Context $context, Config $config ) {
-		$schemas = $config->get( 'EchoEventLoggingSchemas' );
-		return [
-			'EchoInteractionLogging' => $schemas['EchoInteraction']['enabled'] &&
-				ExtensionRegistry::getInstance()->isLoaded( 'EventLogging' ),
-			'EchoEventLoggingVersion' => $config->get( 'EchoEventLoggingVersion' )
-		];
-	}
-
-	/**
-	 * @param WikiPage $article
-	 * @param User $user
-	 * @param string $reason
-	 * @param int $articleId
-	 * @param Content|null $content
-	 * @param LogEntry $logEntry
-	 * @param int $archivedRevisionCount
-	 */
-	public function onArticleDeleteComplete(
-		$article,
-		$user,
-		$reason,
-		$articleId,
-		$content,
-		$logEntry,
-		$archivedRevisionCount
-	) {
-		DeferredUpdates::addCallableUpdate( static function () use ( $articleId ) {
-			$eventMapper = new EventMapper();
-			$eventIds = $eventMapper->fetchIdsByPage( $articleId );
-			ModerationController::moderate( $eventIds, true );
-		} );
 	}
 
 	/**
@@ -1723,19 +1458,19 @@ class Hooks implements
 	 * @param User $user
 	 * @param array &$fields
 	 */
-	public static function onSpecialMuteModifyFormFields( $target, $user, &$fields ) {
-		$services = MediaWikiServices::getInstance();
-		$echoPerUserBlacklist = $services->getMainConfig()->get( 'EchoPerUserBlacklist' );
+	public function onSpecialMuteModifyFormFields( $target, $user, &$fields ) {
+		$echoPerUserBlacklist = $this->config->get( ConfigNames::PerUserBlacklist );
 		if ( $echoPerUserBlacklist ) {
-			$id = $target ? $services->getCentralIdLookup()->centralIdFromLocalUser( $target ) : 0;
-			$list = MultiUsernameFilter::splitIds(
-				$services->getUserOptionsLookup()->getOption( $user, 'echo-notifications-blacklist' )
-			);
+			$id = $target ? $this->centralIdLookup->centralIdFromLocalUser( $target ) : 0;
+			$notificationList = $this->userOptionsManager->getOption( $user, 'echo-notifications-blacklist' );
+			$list = $notificationList ? MultiUsernameFilter::splitIds(
+				$notificationList
+			) : [];
 			$fields[ 'echo-notifications-blacklist'] = [
 				'type' => 'check',
 				'label-message' => [
 					'echo-specialmute-label-mute-notifications',
-					$target ? $target->getName() : ''
+					$target ? $target->getName() : '',
 				],
 				'default' => in_array( $id, $list, true ),
 			];
@@ -1745,10 +1480,15 @@ class Hooks implements
 	/**
 	 * @param RecentChange $change
 	 * @return bool|void
-	 * @throws MWException
 	 */
 	public function onRecentChange_save( $change ) {
 		if ( !$this->config->get( 'EchoWatchlistNotifications' ) ) {
+			return;
+		}
+		if ( !$change->isInternal() ) {
+			// Ignore external changes (e.g. Wikidata), as Echo events can't have agents that correspond
+			// to actors but are not local users (T387050, see also T286153).
+			// Also ignore Flow edits, as Flow generates Echo events on its own.
 			return;
 		}
 		if ( $change->getAttribute( 'rc_minor' ) ) {
@@ -1766,7 +1506,7 @@ class Hooks implements
 				'logid' => $change->getAttribute( "rc_logid" ),
 				'status' => $change->mExtra["pageStatus"],
 				'timestamp' => $change->getAttribute( "rc_timestamp" ),
-				'emailonce' => $this->config->get( 'EchoWatchlistEmailOncePerPage' )
+				'emailonce' => $this->config->get( ConfigNames::WatchlistEmailOncePerPage ),
 			],
 			'agent' => $change->getPerformerIdentity(),
 		] );
@@ -1779,16 +1519,27 @@ class Hooks implements
 	 *  anymore.
 	 * @param ApiModuleManager $moduleManager
 	 */
-	public function onApiMain__ModuleManager( $moduleManager ) {
-		$services = MediaWikiServices::getInstance();
-		$echoConfig = $services->getConfigFactory()->makeConfig( 'Echo' );
-		$pushEnabled = $echoConfig->get( 'EchoEnablePush' );
+	public function onApiMain__moduleManager( $moduleManager ) {
+		$pushEnabled = $this->config->get( 'EchoEnablePush' );
 		if ( $pushEnabled ) {
 			$moduleManager->addModule(
 				'echopushsubscriptions',
 				'action',
 				ApiEchoPushSubscriptions::class
 			);
+		}
+	}
+
+	/**
+	 *  Save the revert status for the LinksUpdateComplete hook
+	 * TODO: Deprecate this when LinksUpdateComplete is migrated to it's corresponding
+	 * Domain event
+	 * @param bool $isRevert
+	 * @param RevisionRecord $revisionRecord
+	 */
+	public static function setRevertStatus( bool $isRevert, $revisionRecord ) {
+		if ( $isRevert ) {
+			self::$revertedRevIds[$revisionRecord->getId()] = true;
 		}
 	}
 

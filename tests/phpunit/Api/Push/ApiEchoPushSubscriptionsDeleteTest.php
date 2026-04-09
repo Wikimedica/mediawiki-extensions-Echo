@@ -1,6 +1,12 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test\API;
+
+use MediaWiki\Api\ApiUsageException;
 use MediaWiki\Extension\Notifications\Push\Utils;
+use MediaWiki\Extension\Notifications\Services;
+use MediaWiki\Tests\Api\ApiTestCase;
+use MediaWiki\User\User;
 
 /**
  * @group medium
@@ -21,12 +27,10 @@ class ApiEchoPushSubscriptionsDeleteTest extends ApiTestCase {
 
 	protected function setUp(): void {
 		parent::setUp();
-		$this->setMwGlobals( [
-			'wgEchoEnablePush' => true,
-			'wgEchoPushMaxSubscriptionsPerUser' => 3
+		$this->overrideConfigValues( [
+			'EchoEnablePush' => true,
+			'EchoPushMaxSubscriptionsPerUser' => 3,
 		] );
-		$this->tablesUsed[] = 'echo_push_subscription';
-		$this->tablesUsed[] = 'echo_push_provider';
 
 		// Use mutable users for our generic users so we don't get two references to the same User
 		$this->user = $this->getMutableTestUser()->getUser();
@@ -92,14 +96,14 @@ class ApiEchoPushSubscriptionsDeleteTest extends ApiTestCase {
 		$params = [
 			'action' => 'echopushsubscriptions',
 			'command' => 'delete',
-			'providertoken' => ''
+			'providertoken' => '',
 		];
 		$this->expectException( ApiUsageException::class );
 		$result = $this->doApiRequestWithToken( $params, null, $this->user );
 	}
 
 	private function createTestData(): void {
-		$subscriptionManager = EchoServices::getInstance()->getPushSubscriptionManager();
+		$subscriptionManager = Services::getInstance()->getPushSubscriptionManager();
 		$userId = Utils::getPushUserId( $this->user );
 		$subscriptionManager->create( 'fcm', 'ABC', $userId );
 	}

@@ -4,6 +4,7 @@
 			"Biggs ZA",
 			"Fwolff",
 			"Naudefj",
+			"Pkeciy",
 			"Servien"
 		]
 	},
@@ -24,7 +25,7 @@
 	"echo-pref-email-frequency-weekly": "Weeklikse opsomming van kennisgewings",
 	"echo-pref-email-format-html": "HTML",
 	"echo-pref-email-format-plain-text": "Eenvoudige teks",
-	"echo-learn-more": "Leer meer",
+	"echo-learn-more": "Meer inligting",
 	"echo-new-messages": "U het nuwe boodskappe",
 	"echo-category-title-edit-user-talk": "Boodskap{{PLURAL:$1||pe}} op u besprekingsblad",
 	"echo-category-title-article-linked": "Bladsyskakel{{PLURAL:$1||s}}",
@@ -34,7 +35,7 @@
 	"notifications": "Kennisgewings",
 	"tooltip-pt-notifications-alert": "{{GENDER:|U}} kennisgewings",
 	"tooltip-pt-notifications-notice": "{{GENDER:|U}} boodskappe",
-	"echo-displaynotificationsconfiguration-enabled-default-new-users-legend": "Nuwe gebruikers",
+	"tooltip-pt-notifications": "U kennisgewings",
 	"echo-specialpage": "Kennisgewings",
 	"echo-specialpage-section-markread": "Merk groep as gelees",
 	"echo-specialpage-markasread": "Kennisgewing: Merk as gelees",

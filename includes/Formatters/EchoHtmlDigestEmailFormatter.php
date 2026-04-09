@@ -2,22 +2,31 @@
 
 namespace MediaWiki\Extension\Notifications\Formatters;
 
-use Html;
-use Language;
-use Sanitizer;
-use SpecialPage;
-use User;
+use MediaWiki\Extension\Notifications\AttributeManager;
+use MediaWiki\Extension\Notifications\Services;
+use MediaWiki\Html\Html;
+use MediaWiki\Language\Language;
+use MediaWiki\MediaWikiServices;
+use MediaWiki\Parser\Sanitizer;
+use MediaWiki\SpecialPage\SpecialPage;
+use MediaWiki\User\User;
 
 class EchoHtmlDigestEmailFormatter extends EchoEventDigestFormatter {
 
-	/**
-	 * @var string 'daily' or 'weekly'
-	 */
-	protected $digestMode;
+	private readonly AttributeManager $attributeManager;
 
-	public function __construct( User $user, Language $language, $digestMode ) {
+	/**
+	 * @param User $user
+	 * @param Language $language
+	 * @param string $digestMode 'daily' or 'weekly'
+	 */
+	public function __construct(
+		User $user,
+		Language $language,
+		protected string $digestMode,
+	) {
 		parent::__construct( $user, $language );
-		$this->digestMode = $digestMode;
+		$this->attributeManager = Services::getInstance()->getAttributeManager();
 	}
 
 	/**
@@ -60,7 +69,9 @@ class EchoHtmlDigestEmailFormatter extends EchoEventDigestFormatter {
 		];
 	}
 
-	private function renderBody( Language $language, $intro, $digestList, $action, $footer ) {
+	private function renderBody(
+		Language $language, string $intro, string $digestList, string $action, string $footer
+	): string {
 		$alignStart = $language->alignStart();
 		$langCode = $language->getHtmlCode();
 		$langDir = $language->getDir();
@@ -140,21 +151,21 @@ EOF;
 	}
 
 	/**
-	 * @param string $type Notification type
-	 * @param int $count Number of notifications in this type's section
+	 * @param string $category Notification category
+	 * @param int $count Number of notifications in this category's section
 	 * @return string Formatted category section title
 	 */
-	private function getCategoryTitle( $type, $count ) {
-		return $this->msg( "echo-category-title-$type" )
+	private function getCategoryTitle( $category, $count ) {
+		return $this->msg( $this->attributeManager->getCategoryTitle( $category ) )
 			->numParams( $count )
 			->parse();
 	}
 
 	/**
 	 * @param EchoEventPresentationModel[] $models
-	 * @return array [ 'category name' => EchoEventPresentationModel[] ]
+	 * @return array<string,EchoEventPresentationModel[]> [ 'category name' => EchoEventPresentationModel[] ]
 	 */
-	private function groupByCategory( array $models ) {
+	private function groupByCategory( array $models ): array {
 		$eventsByCategory = [];
 		foreach ( $models as $model ) {
 			$eventsByCategory[$model->getCategory()][] = $model;
@@ -184,10 +195,10 @@ EOF;
 	 * @return string
 	 */
 	protected function applyStyleToEvent( EchoEventPresentationModel $model ) {
-		$iconUrl = wfExpandUrl(
+		$iconUrl = MediaWikiServices::getInstance()->getUrlUtils()->expand(
 			EchoIcon::getRasterizedUrl( $model->getIconType(), $this->language->getCode() ),
 			PROTO_CANONICAL
-		);
+		) ?? '';
 
 		$imgSrc = Sanitizer::encodeAttribute( $iconUrl );
 
@@ -206,7 +217,7 @@ EOF;
 EOF;
 	}
 
-	private function renderDigestList( $eventsByCategory ) {
+	private function renderDigestList( array $eventsByCategory ): string {
 		$result = [];
 		// build the html section for each category
 		foreach ( $eventsByCategory as $category => $models ) {
@@ -222,7 +233,7 @@ EOF;
 		return trim( implode( "\n", $result ) );
 	}
 
-	private function renderAction() {
+	private function renderAction(): string {
 		return Html::element(
 			'a',
 			[

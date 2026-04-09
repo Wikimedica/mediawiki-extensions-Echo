@@ -2,14 +2,14 @@
 
 namespace MediaWiki\Extension\Notifications\Formatters;
 
-use EchoDiscussionParser;
-use Language;
+use BadMethodCallException;
+use MediaWiki\Extension\Notifications\DiscussionParser;
 use MediaWiki\Extension\Notifications\Model\Event;
+use MediaWiki\Language\Language;
+use MediaWiki\Parser\Parser;
 use MediaWiki\Revision\RevisionRecord;
-use MWException;
-use Parser;
-use Title;
-use User;
+use MediaWiki\Title\Title;
+use MediaWiki\User\User;
 
 /**
  * Component that represents a section of a page to be used from EchoEventPresentationModel subclass.
@@ -26,30 +26,11 @@ class EchoPresentationModelSection {
 	 */
 	private $parsedSectionTitle = null;
 
-	/**
-	 * @var Event
-	 */
-	protected $event;
-
-	/**
-	 * @var User
-	 */
-	protected $user;
-
-	/**
-	 * @var Language
-	 */
-	protected $language;
-
-	/**
-	 * @param Event $event
-	 * @param User $user
-	 * @param Language $language
-	 */
-	public function __construct( Event $event, User $user, Language $language ) {
-		$this->event = $event;
-		$this->user = $user;
-		$this->language = $language;
+	public function __construct(
+		protected Event $event,
+		protected User $user,
+		protected Language $language,
+	) {
 	}
 
 	/**
@@ -88,10 +69,10 @@ class EchoPresentationModelSection {
 			$this->parsedSectionTitle = false;
 			return false;
 		}
-		$this->parsedSectionTitle = EchoDiscussionParser::getTextSnippet(
+		$this->parsedSectionTitle = DiscussionParser::getTextSnippet(
 			$rawSectionTitle,
 			$this->language,
-			EchoDiscussionParser::DEFAULT_SNIPPET_LENGTH,
+			DiscussionParser::DEFAULT_SNIPPET_LENGTH,
 			$this->event->getTitle(),
 			// linestart=false, because this wikitext was inside a heading like `== … ==`,
 			// so start-of-line markup like `*` should not be parsed (T299572)
@@ -119,7 +100,7 @@ class EchoPresentationModelSection {
 	public function getTitleWithSection() {
 		$title = $this->event->getTitle();
 		if ( $title === null ) {
-			throw new MWException( 'Event #' . $this->event->getId() . ' with no title' );
+			throw new BadMethodCallException( 'Event #' . $this->event->getId() . ' with no title' );
 		}
 		$section = $this->getParsedSectionTitle();
 		if ( $section ) {
@@ -132,7 +113,7 @@ class EchoPresentationModelSection {
 	/**
 	 * Get truncated section title, according to user's language.
 	 * You should only call this if EchoPresentationModelSection::exists returns true.
-	 * @return string
+	 * @return string|false
 	 */
 	public function getTruncatedSectionTitle() {
 		return $this->language->embedBidi( $this->language->truncateForVisual(

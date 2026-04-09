@@ -1,7 +1,17 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test\Unit;
+
+use MediaWiki\Config\HashConfig;
+use MediaWiki\Extension\Notifications\DbFactory;
 use MediaWiki\Extension\Notifications\Gateway\UserNotificationGateway;
+use MediaWiki\MainConfigNames;
+use MediaWiki\User\User;
+use MediaWikiUnitTestCase;
+use Wikimedia\Rdbms\FakeResultWrapper;
 use Wikimedia\Rdbms\IDatabase;
+use Wikimedia\Rdbms\SelectQueryBuilder;
+use Wikimedia\Rdbms\UpdateQueryBuilder;
 
 /**
  * @covers \MediaWiki\Extension\Notifications\Gateway\UserNotificationGateway
@@ -12,7 +22,7 @@ class UserNotificationGatewayTest extends MediaWikiUnitTestCase {
 		// no event ids to mark
 		$gateway = new UserNotificationGateway(
 			$this->mockUser(),
-			$this->mockMWEchoDbFactory(),
+			$this->mockDbFactory(),
 			$this->mockConfig()
 		);
 		$this->assertFalse( $gateway->markRead( [] ) );
@@ -20,7 +30,7 @@ class UserNotificationGatewayTest extends MediaWikiUnitTestCase {
 		// successful update
 		$gateway = new UserNotificationGateway(
 			$this->mockUser(),
-			$this->mockMWEchoDbFactory( [ 'update' => true ] ),
+			$this->mockDbFactory( [ 'update' => true ] ),
 			$this->mockConfig()
 		);
 		$this->assertTrue( $gateway->markRead( [ 2 ] ) );
@@ -28,7 +38,7 @@ class UserNotificationGatewayTest extends MediaWikiUnitTestCase {
 		// unsuccessful update
 		$gateway = new UserNotificationGateway(
 			$this->mockUser(),
-			$this->mockMWEchoDbFactory( [ 'update' => false ] ),
+			$this->mockDbFactory( [ 'update' => false ] ),
 			$this->mockConfig()
 		);
 		$this->assertFalse( $gateway->markRead( [ 2 ] ) );
@@ -38,7 +48,7 @@ class UserNotificationGatewayTest extends MediaWikiUnitTestCase {
 		// successful update
 		$gateway = new UserNotificationGateway(
 			$this->mockUser(),
-			$this->mockMWEchoDbFactory( [ 'update' => true ] ),
+			$this->mockDbFactory( [ 'update' => true ] ),
 			$this->mockConfig()
 		);
 		$this->assertTrue( $gateway->markAllRead( [ 2 ] ) );
@@ -46,7 +56,7 @@ class UserNotificationGatewayTest extends MediaWikiUnitTestCase {
 		// null update
 		$gateway = new UserNotificationGateway(
 			$this->mockUser(),
-			$this->mockMWEchoDbFactory( [ 'update' => false ] ),
+			$this->mockDbFactory( [ 'update' => false ] ),
 			$this->mockConfig()
 		);
 		$this->assertTrue( $gateway->markAllRead( [ 2 ] ) );
@@ -56,7 +66,7 @@ class UserNotificationGatewayTest extends MediaWikiUnitTestCase {
 		// unsuccessful select
 		$gateway = new UserNotificationGateway(
 			$this->mockUser(),
-			$this->mockMWEchoDbFactory( [ 'selectRowCount' => 0 ] ),
+			$this->mockDbFactory( [ 'selectRowCount' => 0 ] ),
 			$this->mockConfig()
 		);
 		$this->assertSame( 0, $gateway->getCappedNotificationCount( DB_REPLICA, [ 'event_one' ] ) );
@@ -64,7 +74,7 @@ class UserNotificationGatewayTest extends MediaWikiUnitTestCase {
 		// successful select of alert
 		$gateway = new UserNotificationGateway(
 			$this->mockUser(),
-			$this->mockMWEchoDbFactory( [ 'selectRowCount' => 2 ] ),
+			$this->mockDbFactory( [ 'selectRowCount' => 2 ] ),
 			$this->mockConfig()
 		);
 		$this->assertSame( 2, $gateway->getCappedNotificationCount( DB_REPLICA, [ 'event_one', 'event_two' ] ) );
@@ -72,7 +82,7 @@ class UserNotificationGatewayTest extends MediaWikiUnitTestCase {
 		// there is event, should return 0
 		$gateway = new UserNotificationGateway(
 			$this->mockUser(),
-			$this->mockMWEchoDbFactory( [ 'selectRowCount' => 2 ] ),
+			$this->mockDbFactory( [ 'selectRowCount' => 2 ] ),
 			$this->mockConfig()
 		);
 		$this->assertSame( 0, $gateway->getCappedNotificationCount( DB_REPLICA, [] ) );
@@ -80,20 +90,13 @@ class UserNotificationGatewayTest extends MediaWikiUnitTestCase {
 		// successful select
 		$gateway = new UserNotificationGateway(
 			$this->mockUser(),
-			$this->mockMWEchoDbFactory( [ 'selectRowCount' => 3 ] ),
+			$this->mockDbFactory( [ 'selectRowCount' => 3 ] ),
 			$this->mockConfig()
 		);
 		$this->assertSame( 3, $gateway->getCappedNotificationCount( DB_REPLICA, [ 'event_one' ] ) );
 	}
 
 	public function testGetUnreadNotifications() {
-		$gateway = new UserNotificationGateway(
-			$this->mockUser(),
-			$this->mockMWEchoDbFactory( [ 'select' => false ] ),
-			$this->mockConfig()
-		);
-		$this->assertSame( [], $gateway->getUnreadNotifications( 'user_talk' ) );
-
 		$dbResult = [
 			(object)[ 'notification_event' => 1 ],
 			(object)[ 'notification_event' => 2 ],
@@ -101,7 +104,7 @@ class UserNotificationGatewayTest extends MediaWikiUnitTestCase {
 		];
 		$gateway = new UserNotificationGateway(
 			$this->mockUser(),
-			$this->mockMWEchoDbFactory( [ 'select' => $dbResult ] ),
+			$this->mockDbFactory( [ 'select' => $dbResult ] ),
 			$this->mockConfig()
 		);
 		$res = $gateway->getUnreadNotifications( 'user_talk' );
@@ -121,12 +124,12 @@ class UserNotificationGatewayTest extends MediaWikiUnitTestCase {
 	}
 
 	/**
-	 * Mock object of MWEchoDbFactory
+	 * Mock object of DbFactory
 	 * @param array $dbResult
-	 * @return MWEchoDbFactory
+	 * @return DbFactory
 	 */
-	protected function mockMWEchoDbFactory( array $dbResult = [] ) {
-		$dbFactory = $this->createMock( MWEchoDbFactory::class );
+	protected function mockDbFactory( array $dbResult = [] ) {
+		$dbFactory = $this->createMock( DbFactory::class );
 		$dbFactory->method( 'getEchoDb' )
 			->willReturn( $this->mockDb( $dbResult ) );
 
@@ -135,7 +138,7 @@ class UserNotificationGatewayTest extends MediaWikiUnitTestCase {
 
 	protected function mockConfig() {
 		return new HashConfig( [
-			'UpdateRowsPerQuery' => 500,
+			MainConfigNames::UpdateRowsPerQuery => 500,
 		] );
 	}
 
@@ -147,19 +150,29 @@ class UserNotificationGatewayTest extends MediaWikiUnitTestCase {
 	protected function mockDb( array $dbResult = [] ) {
 		$dbResult += [
 			'update' => '',
-			'select' => '',
+			'select' => [],
 			'selectRow' => '',
-			'selectRowCount' => '',
+			'selectRowCount' => 0,
 		];
 		$db = $this->createMock( IDatabase::class );
+		$db->method( 'affectedRows' )
+			->willReturn( $dbResult['update'] ? 1 : 0 );
 		$db->method( 'update' )
 			->willReturn( $dbResult['update'] );
 		$db->method( 'select' )
-			->willReturn( $dbResult['select'] );
+			->willReturn( new FakeResultWrapper( $dbResult['select'] ) );
 		$db->method( 'selectRow' )
 			->willReturn( $dbResult['selectRow'] );
 		$db->method( 'selectRowCount' )
 			->willReturn( $dbResult['selectRowCount'] );
+		$db->method( 'newUpdateQueryBuilder' )
+			->willReturnCallback( static function () use ( $db ) {
+				return new UpdateQueryBuilder( $db );
+			} );
+		$db->method( 'newSelectQueryBuilder' )
+			->willReturnCallback( static function () use ( $db ) {
+				return new SelectQueryBuilder( $db );
+			} );
 
 		return $db;
 	}

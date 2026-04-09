@@ -2,6 +2,8 @@
 
 // Keep in sync with same script in Flow.
 
+use MediaWiki\Maintenance\Maintenance;
+
 require_once getenv( 'MW_INSTALL_PATH' ) !== false
 	? getenv( 'MW_INSTALL_PATH' ) . '/maintenance/Maintenance.php'
 	: __DIR__ . '/../../../maintenance/Maintenance.php';
@@ -9,7 +11,6 @@ require_once getenv( 'MW_INSTALL_PATH' ) !== false
 /**
  * Generates Echo autoload info
  */
-
 class GenerateEchoAutoload extends Maintenance {
 	public function __construct() {
 		parent::__construct();

@@ -2,22 +2,16 @@
 
 namespace MediaWiki\Extension\Notifications\Special;
 
-use EchoAttributeManager;
-use Html;
+use FormatJson;
+use MediaWiki\Extension\Notifications\AttributeManager;
 use MediaWiki\Extension\Notifications\Hooks as EchoHooks;
-use MediaWiki\User\UserOptionsManager;
-use OOUIHTMLForm;
-use UnlistedSpecialPage;
-use User;
+use MediaWiki\Html\Html;
+use MediaWiki\HTMLForm\OOUIHTMLForm;
+use MediaWiki\MainConfigNames;
+use MediaWiki\SpecialPage\UnlistedSpecialPage;
+use MediaWiki\User\Options\UserOptionsManager;
 
 class SpecialDisplayNotificationsConfiguration extends UnlistedSpecialPage {
-	/**
-	 * EchoAttributeManager to access notification configuration
-	 *
-	 * @var EchoAttributeManager
-	 */
-	protected $attributeManager;
-
 	/**
 	 * Category names, mapping internal name to HTML-formatted name
 	 *
@@ -57,24 +51,17 @@ class SpecialDisplayNotificationsConfiguration extends UnlistedSpecialPage {
 	protected $flippedNotifyTypes;
 
 	/**
-	 * @var UserOptionsManager
-	 */
-	private $userOptionsManager;
-
-	/**
-	 * @param EchoAttributeManager $attributeManager
+	 * @param AttributeManager $attributeManager AttributeManager to access notification configuration
 	 * @param UserOptionsManager $userOptionsManager
 	 */
 	public function __construct(
-		EchoAttributeManager $attributeManager,
-		UserOptionsManager $userOptionsManager
+		protected AttributeManager $attributeManager,
+		private readonly UserOptionsManager $userOptionsManager,
 	) {
 		parent::__construct( 'DisplayNotificationsConfiguration' );
-
-		$this->attributeManager = $attributeManager;
-		$this->userOptionsManager = $userOptionsManager;
 	}
 
+	/** @inheritDoc */
 	public function execute( $subPage ) {
 		$this->setHeaders();
 		$this->checkPermissions();
@@ -88,7 +75,7 @@ class SpecialDisplayNotificationsConfiguration extends UnlistedSpecialPage {
 			$formattedFriendlyCategoryName = Html::element(
 				'strong',
 				[],
-				$this->msg( 'echo-category-title-' . $internalCategoryName )->numParams( 1 )->text()
+				$this->msg( $this->attributeManager->getCategoryTitle( $internalCategoryName ) )->numParams( 1 )->text()
 			);
 
 			$formattedInternalCategoryName = $this->msg( 'parentheses' )->rawParams(
@@ -118,7 +105,7 @@ class SpecialDisplayNotificationsConfiguration extends UnlistedSpecialPage {
 			$notificationTypes
 		);
 
-		$this->getOutput()->setPageTitle( $this->msg( 'echo-displaynotificationsconfiguration' )->text() );
+		$this->getOutput()->setPageTitleMsg( $this->msg( 'echo-displaynotificationsconfiguration' ) );
 		$this->outputHeader( 'echo-displaynotificationsconfiguration-summary' );
 		$this->outputConfiguration();
 	}
@@ -159,7 +146,7 @@ class SpecialDisplayNotificationsConfiguration extends UnlistedSpecialPage {
 					'columns' => $columnLabelMapping,
 					'default' => $value,
 					'disabled' => true,
-				]
+				],
 			],
 			$this->getContext()
 		);
@@ -218,7 +205,7 @@ class SpecialDisplayNotificationsConfiguration extends UnlistedSpecialPage {
 
 		$flippedSectionNames = [];
 
-		foreach ( EchoAttributeManager::$sections as $section ) {
+		foreach ( AttributeManager::$sections as $section ) {
 			$types = $this->attributeManager->getEventsForSection( $section );
 			// echo-notification-alert-text-only, echo-notification-notice-text-only
 			$msgSection = $section == 'message' ? 'notice' : $section;
@@ -278,60 +265,63 @@ class SpecialDisplayNotificationsConfiguration extends UnlistedSpecialPage {
 		) );
 
 		// Some of the preferences are mapped to existing ones defined in core MediaWiki
-		$virtualOptions = EchoHooks::getVirtualUserOptions();
+		$virtualOptions = EchoHooks::getVirtualUserOptions( $this->getConfig() );
 
-		// In reality, anon users are not relevant to Echo, but this lets us easily query default options.
-		$anonUser = new User;
+		$defaults = $this->userOptionsManager->getDefaultOptions();
+		$conditionalDefaults = $this->getConfig()->get( MainConfigNames::ConditionalUserOptions );
 
-		$byCategoryValueExisting = [];
+		$byCategory = [];
+		$byCategoryConditional = [];
 		foreach ( $this->notifyTypes as $notifyType => $displayNotifyType ) {
 			foreach ( $this->categoryNames as $category => $displayCategory ) {
 				$prefKey = "echo-subscriptions-$notifyType-$category";
 				if ( isset( $virtualOptions[ $prefKey ] ) ) {
 					$prefKey = $virtualOptions[ $prefKey ];
 				}
-				if ( $this->userOptionsManager->getOption( $anonUser, $prefKey ) ) {
-					$byCategoryValueExisting[] = "$notifyType-$category";
+
+				$byCategory["$notifyType-$category"] = $defaults[$prefKey];
+
+				foreach ( $conditionalDefaults[$prefKey] ?? [] as $conditionalDefault ) {
+					// At the zeroth index of the conditional case, the intended value is found; the rest
+					// of the array are conditions.
+					$value = array_shift( $conditionalDefault );
+					$serializedCondition = FormatJson::encode( $conditionalDefault, true );
+
+					$byCategoryConditional[$serializedCondition]["$notifyType-$category"] = $value;
 				}
 			}
 		}
 
 		$this->outputCheckMatrix(
 			'enabled-by-default-generic',
-			'echo-displaynotificationsconfiguration-enabled-default-existing-users-legend',
+			'echo-displaynotificationsconfiguration-enabled-default-legend',
 			$this->flippedCategoryNames,
 			$this->flippedNotifyTypes,
-			$byCategoryValueExisting
+			array_keys( array_filter( $byCategory ) )
 		);
 
-		$loggedInUser = new User;
-		// This might not catch if there are other hooks that do similar.
-		// We can't run the actual hook, to avoid side effects.
-		$overrides = EchoHooks::getNewUserPreferenceOverrides();
-		foreach ( $overrides as $prefKey => $value ) {
-			$this->userOptionsManager->setOption( $loggedInUser, $prefKey, $value );
-		}
-
-		$byCategoryValueNew = [];
-		foreach ( $this->notifyTypes as $notifyType => $displayNotifyType ) {
-			foreach ( $this->categoryNames as $category => $displayCategory ) {
-				$prefKey = "echo-subscriptions-$notifyType-$category";
-				if ( isset( $virtualOptions[ $prefKey ] ) ) {
-					$prefKey = $virtualOptions[ $prefKey ];
+		$i = 0;
+		foreach ( $byCategoryConditional as $condition => $overrides ) {
+			// Remove rows identical to the defaults
+			$flippedCategoryNames = $this->flippedCategoryNames;
+			foreach ( $this->categoryNames as $internal => $formatted ) {
+				foreach ( $overrides as $key => $unused ) {
+					if ( str_ends_with( $key, "-$internal" ) ) {
+						continue 2;
+					}
 				}
-				if ( $this->userOptionsManager->getOption( $loggedInUser, $prefKey ) ) {
-					$byCategoryValueNew[] = "$notifyType-$category";
-				}
+				unset( $flippedCategoryNames[$formatted] );
 			}
-		}
 
-		$this->outputCheckMatrix(
-			'enabled-by-default-new',
-			'echo-displaynotificationsconfiguration-enabled-default-new-users-legend',
-			$this->flippedCategoryNames,
-			$this->flippedNotifyTypes,
-			$byCategoryValueNew
-		);
+			$this->outputCheckMatrix(
+				'enabled-by-default-conditional' . ++$i,
+				$this->msg( 'echo-displaynotificationsconfiguration-enabled-default-conditional-legend' )
+					->plaintextParams( $condition ),
+				$flippedCategoryNames,
+				$this->flippedNotifyTypes,
+				array_keys( array_filter( array_merge( $byCategory, $overrides ) ) )
+			);
+		}
 	}
 
 	/**

@@ -1,7 +1,10 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test\Formatters;
+
 use MediaWiki\Extension\Notifications\Formatters\EchoPresentationModelSection;
 use MediaWiki\Extension\Notifications\Model\Event;
+use MediaWikiIntegrationTestCase;
 
 /**
  * @covers \MediaWiki\Extension\Notifications\Formatters\EchoPresentationModelSection
@@ -9,10 +12,16 @@ use MediaWiki\Extension\Notifications\Model\Event;
  */
 class EchoPresentationModelSectionTest extends MediaWikiIntegrationTestCase {
 
+	private function serializeExtra( array $extra ) {
+		return $this->getServiceContainer()
+			->getJsonCodec()
+			->serialize( $extra );
+	}
+
 	public function testGetTruncatedSectionTitle_short() {
 		$lang = $this->getServiceContainer()->getLanguageFactory()->getLanguage( 'en' );
 		$section = new EchoPresentationModelSection(
-			$this->makeEvent( [ 'event_extra' => serialize( [ 'section-title' => 'asdf' ] ) ] ),
+			$this->makeEvent( [ 'event_extra' => $this->serializeExtra( [ 'section-title' => 'asdf' ] ) ] ),
 			$this->getTestUser()->getUser(),
 			$lang
 		);
@@ -23,7 +32,9 @@ class EchoPresentationModelSectionTest extends MediaWikiIntegrationTestCase {
 	public function testGetTruncatedSectionTitle_long() {
 		$lang = $this->getServiceContainer()->getLanguageFactory()->getLanguage( 'en' );
 		$section = new EchoPresentationModelSection(
-			$this->makeEvent( [ 'event_extra' => serialize( [ 'section-title' => str_repeat( 'a', 100 ) ] ) ] ),
+			$this->makeEvent( [ 'event_extra' => $this->serializeExtra( [
+				'section-title' => str_repeat( 'a', 100 ) ] ),
+			] ),
 			$this->getTestUser()->getUser(),
 			$lang
 		);
@@ -39,7 +50,7 @@ class EchoPresentationModelSectionTest extends MediaWikiIntegrationTestCase {
 		$section = new EchoPresentationModelSection(
 			$this->makeEvent( [
 				'event_page_id' => $page->getId(),
-				'event_extra' => serialize( [ 'section-title' => 'asdf' ] ),
+				'event_extra' => $this->serializeExtra( [ 'section-title' => 'asdf' ] ),
 			] ),
 			$this->getTestUser()->getUser(),
 			$this->getServiceContainer()->getLanguageFactory()->getLanguage( 'en' )
@@ -63,7 +74,7 @@ class EchoPresentationModelSectionTest extends MediaWikiIntegrationTestCase {
 
 	public function testExists_yes() {
 		$section = new EchoPresentationModelSection(
-			$this->makeEvent( [ 'event_extra' => serialize( [ 'section-title' => 'asdf' ] ) ] ),
+			$this->makeEvent( [ 'event_extra' => $this->serializeExtra( [ 'section-title' => 'asdf' ] ) ] ),
 			$this->getTestUser()->getUser(),
 			$this->getServiceContainer()->getLanguageFactory()->getLanguage( 'en' )
 		);
@@ -76,7 +87,6 @@ class EchoPresentationModelSectionTest extends MediaWikiIntegrationTestCase {
 		return Event::newFromRow( (object)array_merge( [
 			'event_id' => 12,
 			'event_type' => 'welcome',
-			'event_variant' => '1',
 			'event_page_id' => 1,
 			'event_deleted' => 0,
 			'event_agent_id' => $agent->getId(),

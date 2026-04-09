@@ -20,9 +20,8 @@ abstract class LocalCache {
 
 	/**
 	 * Target object cache
-	 * @var MapCacheLRU
 	 */
-	protected $targets;
+	protected MapCacheLRU $targets;
 
 	/**
 	 * Lookup ids that have not been resolved for a target
@@ -39,7 +38,7 @@ abstract class LocalCache {
 	abstract protected function resolve( array $lookups );
 
 	/**
-	 * Use a factory method, such as TitleLocalCache::create().
+	 * Instances should be obtained via EchoServices / MediaWikiServices.
 	 *
 	 * @private
 	 */

@@ -1,45 +1,41 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications;
+
 use MediaWiki\MediaWikiServices;
 use MediaWiki\User\UserIdentity;
+use MediaWiki\Utils\MWTimestamp;
+use MediaWiki\WikiMap\WikiMap;
 
 /**
- * Caches the result of EchoUnreadWikis::getUnreadCounts() and interprets the results in various useful ways.
+ * Caches the result of UnreadWikis::getUnreadCounts() and interprets the results in various useful ways.
  *
  * If the user has disabled cross-wiki notifications in their preferences
- * (see {@see EchoForeignNotifications::isEnabledByUser}), this class
+ * (see {@see ForeignNotifications::isEnabledByUser}), this class
  * won't do anything and will behave as if the user has no foreign notifications. For example, getCount() will
  * return 0. If you need to get foreign notification information for a user even though they may not have
  * enabled the preference, set $forceEnable=true in the constructor.
  */
-class EchoForeignNotifications {
-	/**
-	 * @var UserIdentity
-	 */
-	protected $user;
+class ForeignNotifications {
+	protected bool $enabled;
 
 	/**
-	 * @var bool
+	 * @var array<string,int> [ section => count ]
 	 */
-	protected $enabled = false;
+	protected $counts = [ AttributeManager::ALERT => 0, AttributeManager::MESSAGE => 0 ];
 
 	/**
-	 * @var int[] [(str) section => (int) count, ...]
+	 * @var array<string,string[]> [ section => wikis ]
 	 */
-	protected $counts = [ EchoAttributeManager::ALERT => 0, EchoAttributeManager::MESSAGE => 0 ];
+	protected $wikis = [ AttributeManager::ALERT => [], AttributeManager::MESSAGE => [] ];
 
 	/**
-	 * @var array[] [(str) section => (string[]) wikis, ...]
+	 * @var array<string,MWTimestamp|false> [ section => timestamp ]
 	 */
-	protected $wikis = [ EchoAttributeManager::ALERT => [], EchoAttributeManager::MESSAGE => [] ];
+	protected $timestamps = [ AttributeManager::ALERT => false, AttributeManager::MESSAGE => false ];
 
 	/**
-	 * @var array [(str) section => (MWTimestamp) timestamp, ...]
-	 */
-	protected $timestamps = [ EchoAttributeManager::ALERT => false, EchoAttributeManager::MESSAGE => false ];
-
-	/**
-	 * @var array[] [(str) wiki => [ (str) section => (MWTimestamp) timestamp, ...], ...]
+	 * @var array<string,array<string,MWTimestamp|false>> [ wiki => [ section => timestamp ] ]
 	 */
 	protected $wikiTimestamps = [];
 
@@ -52,8 +48,10 @@ class EchoForeignNotifications {
 	 * @param UserIdentity $user
 	 * @param bool $forceEnable Ignore the user's preferences and act as if they've enabled cross-wiki notifications
 	 */
-	public function __construct( UserIdentity $user, $forceEnable = false ) {
-		$this->user = $user;
+	public function __construct(
+		protected UserIdentity $user,
+		bool $forceEnable = false,
+	) {
 		$this->enabled = $forceEnable || $this->isEnabledByUser();
 	}
 
@@ -70,26 +68,26 @@ class EchoForeignNotifications {
 	 * @param string $section Name of section
 	 * @return int
 	 */
-	public function getCount( $section = EchoAttributeManager::ALL ) {
+	public function getCount( $section = AttributeManager::ALL ) {
 		$this->populate();
 
-		if ( $section === EchoAttributeManager::ALL ) {
+		if ( $section === AttributeManager::ALL ) {
 			$count = array_sum( $this->counts );
 		} else {
 			$count = $this->counts[$section] ?? 0;
 		}
 
-		return MWEchoNotifUser::capNotificationCount( $count );
+		return NotifUser::capNotificationCount( $count );
 	}
 
 	/**
 	 * @param string $section Name of section
 	 * @return MWTimestamp|false
 	 */
-	public function getTimestamp( $section = EchoAttributeManager::ALL ) {
+	public function getTimestamp( $section = AttributeManager::ALL ) {
 		$this->populate();
 
-		if ( $section === EchoAttributeManager::ALL ) {
+		if ( $section === AttributeManager::ALL ) {
 			$max = false;
 			/** @var MWTimestamp $timestamp */
 			foreach ( $this->timestamps as $timestamp ) {
@@ -110,10 +108,10 @@ class EchoForeignNotifications {
 	 * @param string $section Name of section
 	 * @return string[]
 	 */
-	public function getWikis( $section = EchoAttributeManager::ALL ) {
+	public function getWikis( $section = AttributeManager::ALL ): array {
 		$this->populate();
 
-		if ( $section === EchoAttributeManager::ALL ) {
+		if ( $section === AttributeManager::ALL ) {
 			$all = [];
 			foreach ( $this->wikis as $wikis ) {
 				$all = array_merge( $all, $wikis );
@@ -125,12 +123,17 @@ class EchoForeignNotifications {
 		return $this->wikis[$section] ?? [];
 	}
 
-	public function getWikiTimestamp( $wiki, $section = EchoAttributeManager::ALL ) {
+	/**
+	 * @param string $wiki
+	 * @param string $section
+	 * @return MWTimestamp|false
+	 */
+	public function getWikiTimestamp( $wiki, $section = AttributeManager::ALL ) {
 		$this->populate();
 		if ( !isset( $this->wikiTimestamps[$wiki] ) ) {
 			return false;
 		}
-		if ( $section === EchoAttributeManager::ALL ) {
+		if ( $section === AttributeManager::ALL ) {
 			$max = false;
 			foreach ( $this->wikiTimestamps[$wiki] as $section => $ts ) {
 				// $ts < $max = invert 0
@@ -153,7 +156,7 @@ class EchoForeignNotifications {
 			return;
 		}
 
-		$unreadWikis = EchoUnreadWikis::newFromUser( $this->user );
+		$unreadWikis = UnreadWikis::newFromUser( $this->user );
 		if ( !$unreadWikis ) {
 			return;
 		}
@@ -198,9 +201,10 @@ class EchoForeignNotifications {
 	 * @param string[] $wikis
 	 * @return array[] [(string) wiki => (array) data]
 	 */
-	public static function getApiEndpoints( array $wikis ) {
+	public static function getApiEndpoints( array $wikis ): array {
 		global $wgConf;
 		$wgConf->loadFullData();
+		$urlUtils = MediaWikiServices::getInstance()->getUrlUtils();
 
 		$data = [];
 		foreach ( $wikis as $wiki ) {
@@ -212,9 +216,9 @@ class EchoForeignNotifications {
 
 			$data[$wiki] = [
 				'title' => static::getWikiTitle( $wiki, $siteFromDB ),
-				'url' => wfExpandUrl( $server . $scriptPath . '/api.php', PROTO_INTERNAL ),
+				'url' => $urlUtils->expand( $server . $scriptPath . '/api.php', PROTO_INTERNAL ),
 				// We need this to link to Special:Notifications page
-				'base' => wfExpandUrl( $server . $articlePath, PROTO_INTERNAL ),
+				'base' => $urlUtils->expand( $server . $articlePath, PROTO_INTERNAL ),
 			];
 		}
 
@@ -226,7 +230,7 @@ class EchoForeignNotifications {
 	 * @param array|null $siteFromDB $wgConf->siteFromDB( $wikiId ) result
 	 * @return mixed|string
 	 */
-	protected static function getWikiTitle( $wikiId, array $siteFromDB = null ) {
+	protected static function getWikiTitle( $wikiId, ?array $siteFromDB = null ) {
 		global $wgConf, $wgLang;
 
 		$msg = wfMessage( 'project-localized-name-' . $wikiId );
@@ -239,7 +243,7 @@ class EchoForeignNotifications {
 
 			// try to fetch site name for this specific wiki, or fallback to the
 			// general project's sitename if there is no override
-			$wikiName = $wgConf->get( 'wgSitename', $wikiId ) ?: $wgConf->get( 'wgSitename', $site );
+			$wikiName = $wgConf->get( 'wgSitename', $wikiId ) ?: $wgConf->get( 'wgSitename', (string)$site );
 			$langName = MediaWikiServices::getInstance()->getLanguageNameUtils()
 				->getLanguageName( $langCode ?? '', $wgLang->getCode() );
 

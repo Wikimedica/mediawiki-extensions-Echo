@@ -2,12 +2,12 @@
 
 namespace MediaWiki\Extension\Notifications\Api;
 
-use ApiBase;
-use EchoAttributeManager;
+use MediaWiki\Api\ApiBase;
+use MediaWiki\Extension\Notifications\AttributeManager;
 use MediaWiki\Extension\Notifications\Controller\NotificationController;
-use MWEchoDbFactory;
-use MWEchoNotifUser;
-use WikiMap;
+use MediaWiki\Extension\Notifications\DbFactory;
+use MediaWiki\Extension\Notifications\NotifUser;
+use MediaWiki\WikiMap\WikiMap;
 use Wikimedia\ParamValidator\ParamValidator;
 
 class ApiEchoMarkRead extends ApiBase {
@@ -20,11 +20,11 @@ class ApiEchoMarkRead extends ApiBase {
 		$user = $this->getUser();
 		if ( !$user->isRegistered() ) {
 			$this->dieWithError( 'apierror-mustbeloggedin-generic', 'login-required' );
-		} elseif ( MWEchoDbFactory::newFromDefault()->isReadOnly() ) {
+		} elseif ( DbFactory::newFromDefault()->isReadOnly() ) {
 			$this->dieReadOnly();
 		}
 
-		$notifUser = MWEchoNotifUser::newFromUser( $user );
+		$notifUser = NotifUser::newFromUser( $user );
 
 		$params = $this->extractRequestParams();
 
@@ -54,7 +54,7 @@ class ApiEchoMarkRead extends ApiBase {
 		$foreignResults = $this->getFromForeign();
 
 		$result = [
-			'result' => 'success'
+			'result' => 'success',
 		];
 
 		foreach ( $foreignResults as $wiki => $foreignResult ) {
@@ -64,7 +64,7 @@ class ApiEchoMarkRead extends ApiBase {
 		}
 
 		$rawCount = 0;
-		foreach ( EchoAttributeManager::$sections as $section ) {
+		foreach ( AttributeManager::$sections as $section ) {
 			$rawSectionCount = $notifUser->getNotificationCount( $section );
 			$result[$section]['rawcount'] = $rawSectionCount;
 			$result[$section]['count'] = NotificationController::formatNotificationCount( $rawSectionCount );
@@ -79,6 +79,7 @@ class ApiEchoMarkRead extends ApiBase {
 		$this->getResult()->addValue( 'query', $this->getModuleName(), $result );
 	}
 
+	/** @inheritDoc */
 	public function getAllowedParams() {
 		return $this->getCrossWikiParams() + [
 			'list' => [
@@ -89,26 +90,29 @@ class ApiEchoMarkRead extends ApiBase {
 			],
 			'all' => [
 				ParamValidator::PARAM_REQUIRED => false,
-				ParamValidator::PARAM_TYPE => 'boolean'
+				ParamValidator::PARAM_TYPE => 'boolean',
 			],
 			'sections' => [
-				ParamValidator::PARAM_TYPE => EchoAttributeManager::$sections,
+				ParamValidator::PARAM_TYPE => AttributeManager::$sections,
 				ParamValidator::PARAM_ISMULTI => true,
 			],
 			'token' => [
 				ParamValidator::PARAM_REQUIRED => true,
-			]
+			],
 		];
 	}
 
+	/** @inheritDoc */
 	public function needsToken() {
 		return 'csrf';
 	}
 
+	/** @inheritDoc */
 	public function mustBePosted() {
 		return true;
 	}
 
+	/** @inheritDoc */
 	public function isWriteMode() {
 		return true;
 	}
@@ -128,6 +132,7 @@ class ApiEchoMarkRead extends ApiBase {
 		];
 	}
 
+	/** @inheritDoc */
 	public function getHelpUrls() {
 		return 'https://www.mediawiki.org/wiki/Special:MyLanguage/Echo_(Notifications)/API';
 	}

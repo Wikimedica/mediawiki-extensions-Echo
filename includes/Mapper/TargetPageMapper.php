@@ -15,7 +15,7 @@ class TargetPageMapper extends AbstractMapper {
 	 */
 	protected static $fields = [
 		'etp_page',
-		'etp_event'
+		'etp_event',
 	];
 
 	/**
@@ -29,7 +29,11 @@ class TargetPageMapper extends AbstractMapper {
 
 		$row = $targetPage->toDbArray();
 
-		$dbw->insert( 'echo_target_page', $row, __METHOD__ );
+		$dbw->newInsertQueryBuilder()
+			->insertInto( 'echo_target_page' )
+			->row( $row )
+			->caller( __METHOD__ )
+			->execute();
 
 		return true;
 	}

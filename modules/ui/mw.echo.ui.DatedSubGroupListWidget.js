@@ -1,65 +1,62 @@
-( function () {
-	/* global moment:false */
-	/**
-	 * A sub group widget that displays notifications divided by dates.
-	 *
-	 * @class
-	 * @extends mw.echo.ui.SubGroupListWidget
-	 *
-	 * @constructor
-	 * @param {mw.echo.Controller} controller Notifications controller
-	 * @param {mw.echo.dm.SortedList} listModel Notifications list model for this source
-	 * @param {Object} [config] Configuration object
-	 */
-	mw.echo.ui.DatedSubGroupListWidget = function MwEchoUiDatedSubGroupListWidget( controller, listModel, config ) {
-		var momentTimestamp, diff, fullDate, stringTimestamp,
-			now = moment(),
-			$primaryDate = $( '<span>' )
-				.addClass( 'mw-echo-ui-datedSubGroupListWidget-title-primary' ),
-			$secondaryDate = $( '<span>' )
-				.addClass( 'mw-echo-ui-datedSubGroupListWidget-title-secondary' ),
-			$title = $( '<h2>' )
-				.addClass( 'mw-echo-ui-datedSubGroupListWidget-title' )
-				.append( $primaryDate, $secondaryDate );
+/* global moment:false */
+/**
+ * A sub group widget that displays notifications divided by dates.
+ *
+ * @class
+ * @extends mw.echo.ui.SubGroupListWidget
+ *
+ * @constructor
+ * @param {mw.echo.Controller} controller Notifications controller
+ * @param {mw.echo.dm.SortedList} listModel Notifications list model for this source
+ * @param {Object} [config={}]
+ */
+mw.echo.ui.DatedSubGroupListWidget = function MwEchoUiDatedSubGroupListWidget( controller, listModel, config ) {
+	const now = moment(),
+		$primaryDate = $( '<span>' )
+			.addClass( 'mw-echo-ui-datedSubGroupListWidget-title-primary' ),
+		$secondaryDate = $( '<span>' )
+			.addClass( 'mw-echo-ui-datedSubGroupListWidget-title-secondary' ),
+		$title = $( '<h2>' )
+			.addClass( 'mw-echo-ui-datedSubGroupListWidget-title' )
+			.append( $primaryDate, $secondaryDate );
 
-		// Parent constructor
-		mw.echo.ui.DatedSubGroupListWidget.super.call( this, controller, listModel, $.extend( {
-			// Since this widget is defined as a dated list, we sort
-			// its items according to timestamp without consideration
-			// of read state or foreignness.
-			sortingCallback: function ( a, b ) {
-				// Reverse sorting
-				if ( b.getTimestamp() < a.getTimestamp() ) {
-					return -1;
-				} else if ( b.getTimestamp() > a.getTimestamp() ) {
-					return 1;
-				}
-
-				// Fallback on IDs
-				return b.getId() - a.getId();
+	// Parent constructor
+	mw.echo.ui.DatedSubGroupListWidget.super.call( this, controller, listModel, Object.assign( {
+		// Since this widget is defined as a dated list, we sort
+		// its items according to timestamp without consideration
+		// of read state or foreignness.
+		sortingCallback: function ( a, b ) {
+			// Reverse sorting
+			if ( b.getTimestamp() < a.getTimestamp() ) {
+				return -1;
+			} else if ( b.getTimestamp() > a.getTimestamp() ) {
+				return 1;
 			}
-		}, config ) );
 
-		// Round all dates to the day they're in, as if they all happened at 00:00h
-		stringTimestamp = moment.utc( this.model.getTimestamp() ).local().format( 'YYYY-MM-DD' );
-		momentTimestamp = moment( stringTimestamp );
-		diff = now.diff( momentTimestamp, 'weeks' );
-		fullDate = momentTimestamp.format( 'LL' );
+			// Fallback on IDs
+			return b.getId() - a.getId();
+		},
+	}, config ) );
 
-		$primaryDate.text( fullDate );
-		if ( diff === 0 ) {
-			$secondaryDate.text( fullDate );
-			momentTimestamp.locale( 'echo-shortRelativeTime' );
-			$primaryDate.text( momentTimestamp.calendar() );
-		}
+	// Round all dates to the day they're in, as if they all happened at 00:00h
+	const stringTimestamp = moment.utc( this.model.getTimestamp() ).local().format( 'YYYY-MM-DD' );
+	const momentTimestamp = moment( stringTimestamp );
+	const diff = now.diff( momentTimestamp, 'weeks' );
+	const fullDate = momentTimestamp.format( 'LL' );
 
-		this.title.setLabel( $title );
+	$primaryDate.text( fullDate );
+	if ( diff === 0 ) {
+		$secondaryDate.text( fullDate );
+		momentTimestamp.locale( 'echo-shortRelativeTime' );
+		$primaryDate.text( momentTimestamp.calendar() );
+	}
 
-		this.$element
-			.addClass( 'mw-echo-ui-datedSubGroupListWidget' );
-	};
+	this.title.setLabel( $title );
 
-	/* Initialization */
+	this.$element
+		.addClass( 'mw-echo-ui-datedSubGroupListWidget' );
+};
 
-	OO.inheritClass( mw.echo.ui.DatedSubGroupListWidget, mw.echo.ui.SubGroupListWidget );
-}() );
+/* Initialization */
+
+OO.inheritClass( mw.echo.ui.DatedSubGroupListWidget, mw.echo.ui.SubGroupListWidget );

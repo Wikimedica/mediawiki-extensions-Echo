@@ -1,7 +1,12 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test\Unit;
+
+use InvalidArgumentException;
 use MediaWiki\Extension\Notifications\Model\Event;
 use MediaWiki\Extension\Notifications\Model\TargetPage;
+use MediaWiki\Title\Title;
+use MediaWikiUnitTestCase;
 
 /**
  * @covers \MediaWiki\Extension\Notifications\Model\TargetPage
@@ -31,7 +36,7 @@ class TargetPageTest extends MediaWikiUnitTestCase {
 	public function testNewFromRow() {
 		$row = (object)[
 			'etp_page' => 2,
-			'etp_event' => 3
+			'etp_event' => 3,
 		];
 		$obj = TargetPage::newFromRow( $row );
 		$this->assertInstanceOf( TargetPage::class, $obj );
@@ -41,9 +46,9 @@ class TargetPageTest extends MediaWikiUnitTestCase {
 
 	public function testNewFromRowWithException() {
 		$row = (object)[
-			'etp_event' => 3
+			'etp_event' => 3,
 		];
-		$this->expectException( MWException::class );
+		$this->expectException( InvalidArgumentException::class );
 		TargetPage::newFromRow( $row );
 	}
 

@@ -1,6 +1,12 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test\Unit;
+
+use InvalidArgumentException;
 use MediaWiki\Extension\Notifications\Mapper\AbstractMapper;
+use MediaWiki\Extension\Notifications\Test\EchoAbstractMapperStub;
+use MediaWikiUnitTestCase;
+use ReflectionClass;
 
 /**
  * @covers \MediaWiki\Extension\Notifications\Mapper\AbstractMapper
@@ -17,7 +23,6 @@ class AbstractMapperTest extends MediaWikiUnitTestCase {
 
 		$class = new ReflectionClass( EchoAbstractMapperStub::class );
 		$property = $class->getProperty( 'listeners' );
-		$property->setAccessible( true );
 		$listeners = $property->getValue( $mapper );
 
 		$this->assertArrayHasKey( 'testMethod', $listeners );
@@ -29,7 +34,7 @@ class AbstractMapperTest extends MediaWikiUnitTestCase {
 
 	public function testAttachListenerWithException() {
 		$mapper = new EchoAbstractMapperStub();
-		$this->expectException( MWException::class );
+		$this->expectException( InvalidArgumentException::class );
 		$mapper->attachListener( 'nonExistingMethod', 'key_a', static function () {
 		} );
 	}
@@ -53,7 +58,7 @@ class AbstractMapperTest extends MediaWikiUnitTestCase {
 		/** @var AbstractMapper $mapper */
 		$mapper = $data['mapper'];
 
-		$this->expectException( MWException::class );
+		$this->expectException( InvalidArgumentException::class );
 		$mapper->getMethodListeners( 'nonExistingMethod' );
 	}
 

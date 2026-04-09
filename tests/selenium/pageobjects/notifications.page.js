@@ -1,13 +1,15 @@
-'use strict';
-
-const Page = require( 'wdio-mediawiki/Page' );
+import Page from 'wdio-mediawiki/Page';
 
 class NotificationsPage extends Page {
 
-	get notificationHeading() { return $( '#firstHeading' ); }
-	open() {
-		super.openTitle( 'Special:Notifications', { uselang: 'en' } );
+	get notificationHeading() {
+		return $( '#firstHeading' );
 	}
+
+	async open() {
+		return super.openTitle( 'Special:Notifications', { uselang: 'en' } );
+	}
+
 }
 
-module.exports = new NotificationsPage();
+export default new NotificationsPage();

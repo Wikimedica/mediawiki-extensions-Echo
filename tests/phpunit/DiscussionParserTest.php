@@ -1,15 +1,25 @@
 <?php
 
+namespace MediaWiki\Extension\Notifications\Test;
+
 // phpcs:disable Generic.Files.LineLength -- Long html test examples
 
+use MediaWiki\CommentStore\CommentStoreComment;
+use MediaWiki\Content\WikitextContent;
+use MediaWiki\Extension\Notifications\DiscussionParser;
 use MediaWiki\Extension\Notifications\Model\Event;
-use MediaWiki\MediaWikiServices;
+use MediaWiki\MainConfigNames;
+use MediaWiki\Registration\ExtensionRegistry;
 use MediaWiki\Revision\MutableRevisionRecord;
 use MediaWiki\Revision\SlotRecord;
+use MediaWiki\Title\Title;
+use MediaWiki\User\User;
+use MediaWikiIntegrationTestCase;
+use ReflectionObject;
 use Wikimedia\TestingAccessWrapper;
 
 /**
- * @covers \EchoDiscussionParser
+ * @covers \MediaWiki\Extension\Notifications\DiscussionParser
  * @group Echo
  * @group Database
  *
@@ -17,17 +27,12 @@ use Wikimedia\TestingAccessWrapper;
  *  - stripHeader
  *  - stripSignature
  */
-class EchoDiscussionParserTest extends MediaWikiIntegrationTestCase {
+class DiscussionParserTest extends MediaWikiIntegrationTestCase {
 
 	/**
 	 * @var string
 	 */
 	private const EXEMPLAR_TIMESTAMP = '20:47, 2 November 2022 (UTC)';
-
-	/**
-	 * @var string[]
-	 */
-	protected $tablesUsed = [ 'user', 'revision', 'ip_changes', 'text', 'page' ];
 
 	/**
 	 * Convenience users for use in these tests.
@@ -143,17 +148,8 @@ class EchoDiscussionParserTest extends MediaWikiIntegrationTestCase {
 		],
 	];
 
-	protected function setUp(): void {
-		parent::setUp();
-		$this->overrideConfigValue( 'Diff', false );
-	}
-
-	protected function tearDown(): void {
-		parent::tearDown();
-	}
-
 	private function setupAllTestUsers() {
-		foreach ( array_keys( $this->testUsers ) as $username ) {
+		foreach ( $this->testUsers as $username => $_ ) {
 			$this->setupTestUser( $username );
 		}
 	}
@@ -173,11 +169,11 @@ class EchoDiscussionParserTest extends MediaWikiIntegrationTestCase {
 			foreach ( $preferences as $option => $value ) {
 				$userOptionsManager->setOption( $user, $option, $value );
 			}
-			$user->saveSettings();
+			$userOptionsManager->saveOptions( $user );
 		}
 	}
 
-	public function provideHeaderExtractions() {
+	public static function provideHeaderExtractions() {
 		return [
 			[ '', false ],
 			[ '== Grand jury no bill reception ==', 'Grand jury no bill reception' ],
@@ -191,10 +187,10 @@ class EchoDiscussionParserTest extends MediaWikiIntegrationTestCase {
 	 * @dataProvider provideHeaderExtractions
 	 */
 	public function testExtractHeader( $text, $expected ) {
-		$this->assertEquals( $expected, EchoDiscussionParser::extractHeader( $text ) );
+		$this->assertEquals( $expected, DiscussionParser::extractHeader( $text ) );
 	}
 
-	public function generateEventsForRevisionData() {
+	public static function generateEventsForRevisionDataProvider() {
 		return [
 			[
 				'new' => 637638133,
@@ -322,8 +318,7 @@ class EchoDiscussionParserTest extends MediaWikiIntegrationTestCase {
 					],
 				],
 			],
-			// T68512, leading colon in user page link in signature
-			[
+			"T68512, leading colon in user page link in signature" => [
 				'new' => 612485855,
 				'old' => 612485595,
 				'username' => 'Admin',
@@ -344,8 +339,7 @@ class EchoDiscussionParserTest extends MediaWikiIntegrationTestCase {
 				],
 				'precondition' => 'isParserFunctionsInstalled',
 			],
-			// T154406 unintended mentions when changing content
-			[
+			"T154406 unintended mentions when changing content" => [
 				'new' => 987667999,
 				'old' => 987667998,
 				'username' => 'Admin',
@@ -366,7 +360,7 @@ class EchoDiscussionParserTest extends MediaWikiIntegrationTestCase {
 						'type' => 'mention-summary',
 						'agent' => 'Admin',
 						'section-title' => null,
-					]
+					],
 				],
 				'precondition' => '',
 				'summary' => 'Hey [[User:Werdna|Werdna]] and [[User:Jorm]], [[User:Admin]] here',
@@ -375,7 +369,7 @@ class EchoDiscussionParserTest extends MediaWikiIntegrationTestCase {
 	}
 
 	/**
-	 * @dataProvider generateEventsForRevisionData
+	 * @dataProvider generateEventsForRevisionDataProvider
 	 */
 	public function testGenerateEventsForRevision(
 		$newId, $oldId, $username, $lang, $pages, $title, $expected, $precondition = '',
@@ -415,12 +409,12 @@ class EchoDiscussionParserTest extends MediaWikiIntegrationTestCase {
 		] );
 		$this->clearHook( 'EchoGetEventsForRevision' );
 
-		EchoDiscussionParser::generateEventsForRevision( $revision, false );
+		DiscussionParser::generateEventsForRevision( $revision, false );
 
 		$this->assertEquals( $expected, $events );
 	}
 
-	public function provider_generateEventsForRevision_mentionStatus() {
+	public static function provider_generateEventsForRevision_mentionStatus() {
 		return [
 			[
 				'new' => 747747748,
@@ -726,18 +720,20 @@ class EchoDiscussionParserTest extends MediaWikiIntegrationTestCase {
 			}
 		);
 
-		// enable mention failure and success notifications
-		$this->overrideConfigValue( 'EchoMentionStatusNotifications', true );
-		// enable multiple sections mentions
-		$this->overrideConfigValue( 'EchoMentionsOnMultipleSectionEdits', true );
+		$this->overrideConfigValues( [
+			// enable mention failure and success notifications
+			'EchoMentionStatusNotifications' => true,
+			// enable multiple sections mentions
+			'EchoMentionsOnMultipleSectionEdits' => true,
+		] );
 		$this->clearHook( 'EchoGetEventsForRevision' );
 
-		EchoDiscussionParser::generateEventsForRevision( $revision, false );
+		DiscussionParser::generateEventsForRevision( $revision, false );
 
 		$this->assertEquals( $expected, $events );
 	}
 
-	public function provider_extractSections() {
+	public static function provider_extractSections() {
 		return [
 			[
 				'content' => 'Just Text.',
@@ -895,7 +891,7 @@ TEXT
 	 * @dataProvider provider_extractSections
 	 */
 	public function testExtractSections( $content, $result ) {
-		$discussionParser = TestingAccessWrapper::newFromClass( EchoDiscussionParser::class );
+		$discussionParser = TestingAccessWrapper::newFromClass( DiscussionParser::class );
 		$sections = $discussionParser->extractSections( $content );
 
 		$this->assertEquals( $result, $sections );
@@ -931,11 +927,11 @@ TEXT
 			// enable mention failure and success notifications
 			'EchoMentionStatusNotifications' => true,
 			// lower limit for the mention-failure-too-many notification
-			'EchoMaxMentionsCount' => 5
+			'EchoMaxMentionsCount' => 5,
 		] );
 		$this->clearHook( 'EchoGetEventsForRevision' );
 
-		EchoDiscussionParser::generateEventsForRevision( $revision, false );
+		DiscussionParser::generateEventsForRevision( $revision, false );
 
 		$this->assertEquals( $expected, $events );
 	}
@@ -943,23 +939,22 @@ TEXT
 	private function setupTestRevisionsForEventGeneration( $newId, $oldId, $username, $lang, $pages,
 		$title, $summary = ''
 	) {
-		$store = MediaWikiServices::getInstance()->getRevisionStore();
+		$services = $this->getServiceContainer();
+		$store = $services->getRevisionStore();
 		// Content language is used by the code that interprets the namespace part of titles
 		// (Title::getTitleParser), so should be the fake language ;)
 		$this->setContentLang( $lang );
 		$this->overrideConfigValues( [
-			// this one allows Mediawiki:xyz pages to be set as messages
-			'UseDatabaseMessages' => true
+			// this one allows MediaWiki:xyz pages to be set as messages
+			MainConfigNames::UseDatabaseMessages => true,
 		] );
-
-		$this->resetServices();
 
 		// pages to be created: templates may be used to ping users (e.g.
 		// {{u|...}}) but if we don't have that template, it just won't work!
 		$pages += [ $title => '' ];
 
 		$user = $this->getTestUser()->getUser();
-		$wikiPageFactory = MediaWikiServices::getInstance()->getWikiPageFactory();
+		$wikiPageFactory = $services->getWikiPageFactory();
 		foreach ( $pages as $pageTitle => $pageText ) {
 			$template = $wikiPageFactory->newFromTitle( Title::newFromText( $pageTitle ) );
 			$template->doUserEditContent( new WikitextContent( $pageText ), $user, '' );
@@ -967,7 +962,7 @@ TEXT
 
 		// force i18n messages to be reloaded from MessageCache (from DB, where a new message
 		// might have been created as page)
-		$this->resetServices();
+		$services->resetServiceForTesting( 'MessageCache' );
 
 		// grab revision excerpts (didn't include them in this src file because
 		// they can be pretty long)
@@ -980,7 +975,6 @@ TEXT
 		$title = Title::newFromText( $title );
 		$object = new ReflectionObject( $title );
 		$property = $object->getProperty( 'mDbPageLanguage' );
-		$property->setAccessible( true );
 		$property->setValue( $title, $lang );
 
 		// create stub MutableRevisionRecord object
@@ -1002,16 +996,14 @@ TEXT
 		$userName = $revision->getUser()->getName();
 
 		// generate diff between 2 revisions
-		$changes = EchoDiscussionParser::getMachineReadableDiff( $oldText, $newText );
-		$output = EchoDiscussionParser::interpretDiff( $changes, $userName, $title );
+		$changes = DiscussionParser::getMachineReadableDiff( $oldText, $newText );
+		$output = DiscussionParser::interpretDiff( $changes, $userName, $title );
 
 		// store diff in some local cache var, to circumvent
-		// EchoDiscussionParser::getChangeInterpretationForRevision's attempt to
+		// DiscussionParser::getChangeInterpretationForRevision's attempt to
 		// retrieve parent revision from DB
-		$class = new ReflectionClass( EchoDiscussionParser::class );
-		$property = $class->getProperty( 'revisionInterpretationCache' );
-		$property->setAccessible( true );
-		$property->setValue( [ $revision->getId() => $output ] );
+		$cacheKey = $revision->getId() . '|' . $revision->getPage()->getNamespace() . '|' . $revision->getPage()->getDBkey();
+		TestingAccessWrapper::newFromClass( DiscussionParser::class )->revisionInterpretationCache = [ $cacheKey => $output ];
 		return $revision;
 	}
 
@@ -1021,156 +1013,162 @@ TEXT
 
 	public function testTimestampRegex() {
 		$exemplarTimestamp = self::EXEMPLAR_TIMESTAMP;
-		$timestampRegex = EchoDiscussionParser::getTimestampRegex();
+		$timestampRegex = DiscussionParser::getTimestampRegex();
 
 		$match = preg_match( '/' . $timestampRegex . '/u', $exemplarTimestamp );
 		$this->assertSame( 1, $match );
 	}
 
 	public function testTimestampRegex_T264922() {
-		$this->overrideConfigValue( 'LanguageCode', 'skr' );
-		$this->assertIsString( EchoDiscussionParser::getTimestampRegex(), 'does not fail' );
+		$this->overrideConfigValue( MainConfigNames::LanguageCode, 'skr' );
+		$this->assertIsString( DiscussionParser::getTimestampRegex(), 'does not fail' );
 	}
 
 	public function testGetTimestampPosition() {
 		$line = 'Hello World. ' . self::EXEMPLAR_TIMESTAMP;
-		$pos = EchoDiscussionParser::getTimestampPosition( $line );
+		$pos = DiscussionParser::getTimestampPosition( $line );
 		$this->assertSame( 13, $pos );
 	}
 
 	/**
-	 * @dataProvider signingDetectionData
+	 * @dataProvider signingDetectionDataProvider
 	 * FIXME some of the app logic is in the test...
 	 */
-	public function testSigningDetection( $line, $expectedUser ) {
+	public function testSigningDetection( $line, $expectedUser, $contentLangCode = 'en' ) {
+		$this->overrideConfigValue( MainConfigNames::LanguageCode, $contentLangCode );
+
 		if ( is_array( $expectedUser ) ) {
 			$this->setupTestUser( $expectedUser[1] );
 		}
 
-		if ( !EchoDiscussionParser::isSignedComment( $line ) ) {
+		if ( !DiscussionParser::isSignedComment( $line ) ) {
 			$this->assertFalse( $expectedUser );
 			return;
 		}
 
-		$output = EchoDiscussionParser::getUserFromLine( $line );
+		$output = DiscussionParser::getUserFromLine( $line );
 
-		if ( $output === false ) {
-			$this->assertFalse( $expectedUser );
-		} elseif ( is_array( $expectedUser ) ) {
-			// Sometimes testing for correct user detection,
-			// sometimes testing for offset detection
-			$this->assertEquals( $expectedUser, $output );
-		} else {
-			$this->assertEquals( $expectedUser, $output[1] );
-		}
+		$this->assertEquals( $expectedUser, $output );
 	}
 
-	public function signingDetectionData() {
+	public static function signingDetectionDataProvider() {
 		$ts = self::EXEMPLAR_TIMESTAMP;
 
 		return [
-			// Basic
-			[
+			"Basic" => [
 				"I like this. [[User:Werdna|Werdna]] ([[User talk:Werdna|talk]]) $ts",
 				[
 					13,
-					'Werdna'
+					'Werdna',
 				],
 			],
-			// Confounding
-			[
+			"Confounding" => [
 				"[[User:Jorm]] is a meanie. --[[User:Werdna2|Andrew]] $ts",
 				[
 					29,
-					"Werdna2"
+					"Werdna2",
 				],
 			],
-			// Talk page link only
-			[
+			"Talk page link only" => [
 				"[[User:Swalling|Steve]] is the best person I have ever met. --[[User talk:Werdna3|Andrew]] $ts",
 				[
 					62,
-					'Werdna3'
+					'Werdna3',
 				],
 			],
-			// Anonymous user
-			[
+			"Anonymous user" => [
 				"I am anonymous because I like my IP address. --[[Special:Contributions/127.0.0.1|127.0.0.1]] $ts",
 				[
 					47,
-					'127.0.0.1'
+					'127.0.0.1',
 				],
 			],
-			// No signature
-			[
-				"Well, \nI do think that [[User:Newyorkbrad]] is pretty cool, but what do I know?",
-				false
+			"Anonymous user (not a standard signature - userpage link)" => [
+				"I am anonymous because I like my IP address. --[[User:127.0.0.1|127.0.0.1]] $ts",
+				false,
 			],
-			// Hash symbols in usernames
-			[
+			"No signature" => [
+				"Well, \nI do think that [[User:Newyorkbrad]] is pretty cool, but what do I know?",
+				false,
+			],
+			"Invalid username link" => [
+				"I'm evil! [[User:Template:Invalid|Invalid]] $ts",
+				false,
+			],
+			"Invalid username link, followed by a valid one" => [
+				"I'm silly! --[[User:JarJar|JarJar]] ([[User talk:JarJar|talk]]) [[User:Template:Invalid|Invalid]] $ts",
+				[
+					13,
+					'JarJar',
+				],
+			],
+			"Invalid username link, preceded by a valid one" => [
+				"I'm silly! [[User:Template:Invalid|Invalid]] --[[User:JarJar|JarJar]] ([[User talk:JarJar|talk]]) $ts",
+				[
+					13 + 34,
+					'JarJar',
+				],
+			],
+			"Hash symbols in usernames" => [
 				"What do you think? [[User talk:We buried our secrets in the garden#top|wbositg]] $ts",
 				[
 					19,
-					'We buried our secrets in the garden'
+					'We buried our secrets in the garden',
 				],
 			],
-			// Title that gets normalized different than it is provided in the wikitext
-			[
+			"Title that gets normalized different than it is provided in the wikitext" => [
 				"Beep boop [[User:I_Heart_Spaces]] ([[User_talk:I_Heart_Spaces]]) $ts",
 				[
 					strlen( "Beep boop " ),
-					'I Heart Spaces'
+					'I Heart Spaces',
 				],
 			],
-			// Accepts ] in the pipe
-			[
+			"Accepts ] in the pipe" => [
 				"Shake n Bake --[[User:Werdna4|wer]dna]] $ts",
 				[
 					strlen( "Shake n Bake --" ),
 					'Werdna4',
 				],
 			],
-
-			[
+			"???" => [
 				"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxã? [[User:Jam]] $ts",
 				[
 					strlen( "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxã? " ),
-					"Jam"
+					"Jam",
 				],
 			],
-			// extra long signature
-			[
+			"extra long signature" => [
 				"{{U|He7d3r}}, xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxã? [[User:Reverta-me|<span style=\"font-size:13px; color:blue;font-family:Lucida Handwriting;text-shadow:aqua 5px 3px 12px;\">Aaaaa Bbbbbbb</span>]]'' <sup>[[User Talk:Reverta-me|<font color=\"gold\" face=\"Lucida Calligraphy\">Discussão</font>]]</sup>''",
 				[
 					strlen( "{{U|He7d3r}}, xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxã? " ),
 					'Reverta-me',
 				],
 			],
-			// Bug: T87852
-			[
+			"Bug: T87852" => [
 				"Test --[[Benutzer:Schnark]] ([[Benutzer:Schnark/js|js]])",
 				[
 					strlen( "Test --" ),
 					'Schnark',
 				],
+				'de',
 			],
 			// when adding additional tests, make sure to add the non-anon users
-			// to EchoDiscussionParserTest::$testUsers - the DiscussionParser
+			// to DiscussionParserTest::$testUsers - the DiscussionParser
 			// needs the users to exist, because it'll generate a comparison
 			// signature, which is different when the user is considered anon
 		];
 	}
 
-	/** @dataProvider diffData */
+	/** @dataProvider diffDataProvider */
 	public function testDiff( $oldText, $newText, $expected ) {
-		$actual = EchoDiscussionParser::getMachineReadableDiff( $oldText, $newText );
+		$actual = DiscussionParser::getMachineReadableDiff( $oldText, $newText );
 		unset( $actual['_info'] );
 		unset( $expected['_info'] );
 
 		$this->assertEquals( $expected, $actual );
 	}
 
-	public function diffData() {
+	public static function diffDataProvider() {
 		return [
 			[
 				<<<TEXT
@@ -1190,7 +1188,7 @@ TEXT
 					'content' => 'line 2',
 					'left-pos' => 2,
 					'right-pos' => 2,
-				] ]
+				] ],
 			],
 			[
 				<<<TEXT
@@ -1212,7 +1210,7 @@ TEXT
 					'content' => 'line 2.5',
 					'left-pos' => 3,
 					'right-pos' => 3,
-				] ]
+				] ],
 			],
 			[
 				<<<TEXT
@@ -1234,7 +1232,7 @@ TEXT
 					'new_content' => 'line b',
 					'left-pos' => 2,
 					'right-pos' => 2,
-				] ]
+				] ],
 			],
 			[
 				<<<TEXT
@@ -1272,14 +1270,14 @@ line d',
 		];
 	}
 
-	/** @dataProvider annotationData */
+	/** @dataProvider annotationDataProvider */
 	public function testAnnotation( $message, $diff, $user, $expectedAnnotation ) {
 		$this->setupTestUser( $user );
-		$actual = EchoDiscussionParser::interpretDiff( $diff, $user );
+		$actual = DiscussionParser::interpretDiff( $diff, $user );
 		$this->assertEquals( $expectedAnnotation, $actual, $message );
 	}
 
-	public function annotationData() {
+	public static function annotationDataProvider() {
 		$ts = self::EXEMPLAR_TIMESTAMP;
 
 		return [
@@ -1319,6 +1317,7 @@ line d',
 I do not like you. [[User:Jorm|Jorm]] ([[User talk:Jorm|talk]]) $ts
 :What do you think? [[User:Werdna|Werdna]] ([[User talk:Werdna|talk]]) $ts
 TEXT
+,
 					],
 				],
 			],
@@ -1362,6 +1361,7 @@ TEXT
 I do not like you. [[User:Jorm|Jorm]] ([[User talk:Jorm|talk]]) $ts
 :What do you think? [[User:Werdna|Werdna]] ([[User talk:Werdna|talk]]) $ts
 TEXT
+,
 					],
 				],
 			],
@@ -1417,7 +1417,7 @@ TEXT
 
 			[
 				'Must detect multiple added comments when multiple sections are edited',
-				EchoDiscussionParser::getMachineReadableDiff(
+				DiscussionParser::getMachineReadableDiff(
 					<<<TEXT
 == Section 1 ==
 I do not like you. [[User:Jorm|Jorm]] ([[User talk:Jorm|talk]]) $ts
@@ -1453,6 +1453,7 @@ I do not like you. [[User:Jorm|Jorm]] ([[User talk:Jorm|talk]]) $ts
 :What do you think? [[User:Werdna|Werdna]] ([[User talk:Werdna|talk]]) $ts
 :New Comment [[User:JarJar|JarJar]] ([[User talk:JarJar|talk]]) $ts
 TEXT
+,
 					],
 					[
 						'type' => 'add-comment',
@@ -1462,13 +1463,14 @@ TEXT
 Hai [[User:Bsitu|Bsitu]] ([[User talk:Bsitu|talk]]) $ts
 :Other New Comment [[User:JarJar|JarJar]] ([[User talk:JarJar|talk]]) $ts
 TEXT
+,
 					],
 				],
 			],
 
 			[
 				'Bug T78424',
-				EchoDiscussionParser::getMachineReadableDiff(
+				DiscussionParser::getMachineReadableDiff(
 					<<<TEXT
 == Washington Post Reception Source ==
 
@@ -1498,14 +1500,14 @@ TEXT
 				],
 			],
 			// when adding additional tests, make sure to add the non-anon users
-			// to EchoDiscussionParserTest::$testusers - the DiscussionParser
+			// to DiscussionParserTest::$testusers - the DiscussionParser
 			// needs the users to exist, because it'll generate a comparison
 			// signature, which is different when the user is considered anon
 		];
 	}
 
 	public static function provider_detectSectionTitleAndText() {
-		// See EchoDiscussionParserTest::$testUsers
+		// See DiscussionParserTest::$testUsers
 		$name = 'Werdna';
 		$comment = self::signedMessage( $name );
 
@@ -1527,7 +1529,7 @@ $comment
 $comment
 				",
 				// user signing new comment
-				$name
+				$name,
 			],
 
 			[
@@ -1547,7 +1549,7 @@ $comment
 %s
 				",
 				// user signing new comment
-				$name
+				$name,
 			],
 
 			[
@@ -1569,7 +1571,7 @@ $comment
 
 				",
 				// user signing new comment
-				$name
+				$name,
 			],
 
 			[
@@ -1583,7 +1585,7 @@ $comment
 %s
 				",
 				// user signing new comment
-				$name
+				$name,
 			],
 
 			[
@@ -1598,7 +1600,7 @@ $comment
 %s
 				",
 				// user signing new comment
-				$name
+				$name,
 			],
 		];
 	}
@@ -1613,14 +1615,14 @@ $comment
 		$before = str_replace( '%s', '', $format );
 		$after = str_replace( '%s', self::signedMessage( $name ), $format );
 
-		$diff = EchoDiscussionParser::getMachineReadableDiff( $before, $after );
-		$interp = EchoDiscussionParser::interpretDiff( $diff, $name );
+		$diff = DiscussionParser::getMachineReadableDiff( $before, $after );
+		$interp = DiscussionParser::interpretDiff( $diff, $name );
 
 		// There should be a section-text only if there is section-title
 		$expectText = $expect ? self::message( $name ) : '';
 		$this->assertEquals(
 			[ 'section-title' => $expect, 'section-text' => $expectText ],
-			EchoDiscussionParser::detectSectionTitleAndText( $interp ),
+			DiscussionParser::detectSectionTitleAndText( $interp ),
 			$message
 		);
 	}
@@ -1680,7 +1682,7 @@ TEXT
 	 * @dataProvider provider_getFullSection
 	 */
 	public function testGetFullSection( $message, $expect, $lines, $startLineNum ) {
-		$section = EchoDiscussionParser::getFullSection( explode( "\n", $lines ), $startLineNum );
+		$section = DiscussionParser::getFullSection( explode( "\n", $lines ), $startLineNum );
 		$this->assertEquals( $expect, $section, $message );
 	}
 
@@ -1689,11 +1691,11 @@ TEXT
 		$two = "===SubZomg===\nHi there\n";
 		$three = "==Header==\nOh Hai!\n";
 
-		$this->assertSame( 1, EchoDiscussionParser::getSectionCount( $one ) );
-		$this->assertSame( 2, EchoDiscussionParser::getSectionCount( $one . $two ) );
-		$this->assertSame( 2, EchoDiscussionParser::getSectionCount( $one . $three ) );
-		$this->assertSame( 3, EchoDiscussionParser::getSectionCount( $one . $two . $three ) );
-		$this->assertSame( 30, EchoDiscussionParser::getSectionCount(
+		$this->assertSame( 1, DiscussionParser::getSectionCount( $one ) );
+		$this->assertSame( 2, DiscussionParser::getSectionCount( $one . $two ) );
+		$this->assertSame( 2, DiscussionParser::getSectionCount( $one . $three ) );
+		$this->assertSame( 3, DiscussionParser::getSectionCount( $one . $two . $three ) );
+		$this->assertSame( 30, DiscussionParser::getSectionCount(
 			file_get_contents( __DIR__ . '/revision_txt/637638133.txt' )
 		) );
 	}
@@ -1705,11 +1707,11 @@ TEXT
 			'anonymousUsers' => [ '127.0.0.1' ],
 		];
 
-		$discussionParser = TestingAccessWrapper::newFromClass( EchoDiscussionParser::class );
+		$discussionParser = TestingAccessWrapper::newFromClass( DiscussionParser::class );
 		$this->assertSame( 4, $discussionParser->getOverallUserMentionsCount( $userMentions ) );
 	}
 
-	public function provider_getUserMentions() {
+	public static function provider_getUserMentions() {
 		return [
 			[
 				[ 'NotKnown1' => 0 ],
@@ -1718,7 +1720,7 @@ TEXT
 					'unknownUsers' => [ 'NotKnown1' ],
 					'anonymousUsers' => [],
 				],
-				1
+				1,
 			],
 			[
 				[ '127.0.0.1' => 0 ],
@@ -1727,7 +1729,7 @@ TEXT
 					'unknownUsers' => [],
 					'anonymousUsers' => [ '127.0.0.1' ],
 				],
-				1
+				1,
 			],
 		];
 	}
@@ -1737,7 +1739,7 @@ TEXT
 	 */
 	public function testGetUserMentions( $userLinks, $expectedUserMentions, $agent ) {
 		$title = Title::newFromText( 'Test' );
-		$discussionParser = TestingAccessWrapper::newFromClass( EchoDiscussionParser::class );
+		$discussionParser = TestingAccessWrapper::newFromClass( DiscussionParser::class );
 		$this->assertEquals( $expectedUserMentions, $discussionParser->getUserMentions( $title, $agent, $userLinks ) );
 	}
 
@@ -1745,13 +1747,14 @@ TEXT
 		$userName = 'Admin';
 		$this->setupTestUser( $userName );
 		$userId = User::newFromName( $userName )->getId();
+		$otherUserId = $userId + 1;
 		$expectedUserMentions = [
 			'validMentions' => [ $userId => $userId ],
 			'unknownUsers' => [],
 			'anonymousUsers' => [],
 		];
 		$userLinks = [ $userName => $userId ];
-		$this->testGetUserMentions( $userLinks, $expectedUserMentions, 1 );
+		$this->testGetUserMentions( $userLinks, $expectedUserMentions, $otherUserId );
 	}
 
 	public function testGetUserMentions_ownMention() {
@@ -1778,11 +1781,11 @@ TEXT
 
 		$this->overrideConfigValues( [
 			// lower limit for the mention-too-many notification
-			'EchoMaxMentionsCount' => 3
+			'EchoMaxMentionsCount' => 3,
 		] );
 
 		$title = Title::newFromText( 'Test' );
-		$discussionParser = TestingAccessWrapper::newFromClass( EchoDiscussionParser::class );
+		$discussionParser = TestingAccessWrapper::newFromClass( DiscussionParser::class );
 		$this->assertSame( 4, $discussionParser->getOverallUserMentionsCount( $discussionParser->getUserMentions( $title, 1, $userLinks ) ) );
 	}
 
@@ -1798,29 +1801,29 @@ TEXT
 		$lang = $this->getServiceContainer()->getLanguageFactory()->getLanguage( 'en' );
 		$this->assertEquals(
 			'Page001',
-			EchoDiscussionParser::getTextSnippet(
+			DiscussionParser::getTextSnippet(
 				'[[:{{BASEPAGENAME}}]]',
 				$lang,
-				EchoDiscussionParser::DEFAULT_SNIPPET_LENGTH,
+				DiscussionParser::DEFAULT_SNIPPET_LENGTH,
 				Title::newFromText( 'Page001' )
 			)
 		);
 		$this->assertEquals(
 			'Hello',
-			EchoDiscussionParser::getTextSnippet(
+			DiscussionParser::getTextSnippet(
 				'* Hello',
 				$lang,
-				EchoDiscussionParser::DEFAULT_SNIPPET_LENGTH,
+				DiscussionParser::DEFAULT_SNIPPET_LENGTH,
 				null,
 				true
 			)
 		);
 		$this->assertEquals(
 			'* Hello',
-			EchoDiscussionParser::getTextSnippet(
+			DiscussionParser::getTextSnippet(
 				'* Hello',
 				$lang,
-				EchoDiscussionParser::DEFAULT_SNIPPET_LENGTH,
+				DiscussionParser::DEFAULT_SNIPPET_LENGTH,
 				null,
 				false
 			)
